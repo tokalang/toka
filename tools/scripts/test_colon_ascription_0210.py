@@ -1081,6 +1081,15 @@ fn main() -> i32 {
     )
     for p in (out_obj, out_ir, out_bin):
         p.unlink(missing_ok=True)
+    failure_detail = oc_chk["stderr"]
+    if not outcome_passed:
+        failure_detail = (
+            f"[chk rc={oc_chk['exit_code']}] {oc_chk['stderr']}\n"
+            f"[obj rc={oc_obj['exit_code']}] {oc_obj['stderr']}\n"
+            f"[ir rc={oc_ir['exit_code']}] {oc_ir['stderr']}\n"
+            f"[bin rc={oc_bin['exit_code']}] {oc_bin['stderr']}\n"
+            f"[run rc={oc_run['exit_code']}]"
+        )
     results.append({
         "group_id": "G6_TKI",
         "probe_id": "g6_outcome_contract_roundtrip_pos",
@@ -1089,7 +1098,7 @@ fn main() -> i32 {
         "expected_diag": None,
         "passed": outcome_passed,
         "check_err_codes": [d["code"] for d in extract_diagnostics(oc_chk["stderr"]) if d["level"] == "error"],
-        "check_stderr": oc_chk["stderr"],
+        "check_stderr": failure_detail,
     })
 
     # ------------------------------------------------------------------

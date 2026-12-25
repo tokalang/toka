@@ -374,7 +374,10 @@ llvm::Function *CodeGen::genFunction(const FunctionDecl *func,
       f->setComdat(m_Module->getOrInsertComdat(f->getName()));
     }
   }
-  if (func->InterfaceLocalBody) {
+  const bool isInterfaceRecheckOutcome =
+      !m_AST->IsRootModule && m_AST->IsInterface && !declOnly &&
+      func->Body != nullptr && func->ResolvedOutcomeTransition.has_value();
+  if (func->InterfaceLocalBody || isInterfaceRecheckOutcome) {
     f->setComdat(nullptr);
     f->setLinkage(llvm::Function::InternalLinkage);
   }
