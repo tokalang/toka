@@ -2,7 +2,7 @@ shape Pair(left:i32, right:i32)
 fn total<T>(value:T) -> i32 {
     auto result# = 0:i32
     for auto field in reflect<T>().fields {
-        result += field.get(value):i32
+        result += field.get(value)
     }
     return result
 }

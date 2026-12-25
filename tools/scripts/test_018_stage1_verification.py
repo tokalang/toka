@@ -575,14 +575,14 @@ def make_bodyless_tki_content() -> str:
         "pub fn bodyless_sync_consume(cede h: TaskHandle<Result<i32, CloseError>>) -> i32\n"
     )
     h = 14695981039346656037
-    for b in ("// @language_epoch 0.20\n// @encap_epoch 0.19\n" + decls).encode("utf-8"):
+    for b in ("// @local_body_policy checked-local-v2\n// @language_epoch 0.21\n// @encap_epoch 0.19\n" + decls).encode("utf-8"):
         h ^= b
         h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
     surface_hash = f"{h:016x}"
     header = (
         "// @meta compiler_version: any\n"
         "// @meta format_version: 7\n"
-        "// @meta language_epoch: 0.20\n"
+        "// @meta language_epoch: 0.21\n"
         "// @meta encap_epoch: 0.19\n"
         f"// @meta replay_surface_hash: {surface_hash}\n"
         "// @meta target_triple: any\n"
@@ -1261,7 +1261,7 @@ def main():
 
     pos3_case = {
         "id": "pos3_cross_module_sourceless_tki_async_close",
-        "description": "Cross-module sourceless .tki (checked-local-v1-0201) @AsyncClose trait impl, concrete & generic close_any consumption, and native execution",
+        "description": "Cross-module sourceless .tki (checked-local-v2) @AsyncClose trait impl, concrete & generic close_any consumption, and native execution",
         "source": POS3_TKI_CONSUMER_SOURCE,
     }
     res_pos3 = verify_positive_case(

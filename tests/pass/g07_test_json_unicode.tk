@@ -3,7 +3,7 @@ import stdx/serde/json::{deserialize_shape}
 import core/str::{str}
 
 shape UniTest (
-    msg: string = string(..)
+    msg: string = string::from("")
 )
 
 fn main() -> i32 {

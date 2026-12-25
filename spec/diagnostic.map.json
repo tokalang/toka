@@ -560,6 +560,12 @@
       "message": "Parameter '{}' cannot use root handle chain '{}'; formal parameter roots are limited to one handle layer (did you mean '{}'?)",
       "description": "Formal parameter bindings are limited to a single handle layer because non-cede parameters already capture their argument without transfer."
     },
+    "E0497": {
+      "id": "ERR_COLON_ASCRIPTION_ON_TYPED_EXPR",
+      "level": "Error",
+      "message": "Colon type specification ':' is only permitted on literals (such as '0:usize', '0.0:f32', 'null:?T', 'uninit:T'); variable or expression already has a known type — omit ':{}' to rely on type inference, or use 'as {}' for an explicit conversion",
+      "description": "Expression ':' is reserved for literals and untyped aggregates/placeholders; typed variables, hatted handles, and expressions must rely on type inference or use 'as' for explicit conversion."
+    },
     "E0501": {
       "id": "ERR_UNSAFE_ALLOC_CTX",
       "level": "Error",
@@ -1873,7 +1879,7 @@
     "E01266": {
       "id": "ERR_PARSER_AUTO_BINDING_TYPE_ANNOTATION",
       "level": "Error",
-      "message": "'auto' binding '{}' cannot have a declaration-side type annotation; ascribe its initializer instead",
+      "message": "'auto' binding '{}' cannot have a declaration-side type annotation; omit the type for inference, use 'lit:T' on literals, or 'expr as T' for conversions",
       "description": "An auto binding infers its type from the RHS expression."
     },
     "E01267": {

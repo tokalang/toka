@@ -1311,25 +1311,6 @@ static bool isLValueRef(ASTNode *Node, const std::string &VarName) {
   return false;
 }
 
-static bool isReadOnlyReferenceViewExpr(ASTNode *Node, Scope *CurrentScope) {
-  if (!Node || !CurrentScope)
-    return false;
-
-  if (auto *Cast = dynamic_cast<CastExpr *>(Node))
-    return isReadOnlyReferenceViewExpr(Cast->Expression.get(), CurrentScope);
-  if (auto *Post = dynamic_cast<PostfixExpr *>(Node))
-    return isReadOnlyReferenceViewExpr(Post->LHS.get(), CurrentScope);
-
-  if (auto *VE = dynamic_cast<VariableExpr *>(Node)) {
-    std::string actualName = VE->Name;
-    SymbolInfo *Info = nullptr;
-    if (CurrentScope->findVariableWithDeref(VE->Name, Info, actualName))
-      return Info && Info->IsReference() && !Info->IsDeclaredMutable;
-  }
-
-  return false;
-}
-
 static bool isVariableMutated(ASTNode *Node, const std::string &VarName) {
   if (!Node) return false;
 
@@ -2383,9 +2364,25 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
   } else if (auto *Clo = dynamic_cast<ClosureExpr *>(E)) {
     return checkClosureExpr(Clo);
   } else if (auto *Rec = dynamic_cast<AnonymousRecordExpr *>(E)) {
+    if (Rec->Fields.empty()) {
+      auto resolvedExpected =
+          m_ExpectedType ? resolveType(m_ExpectedType, true) : nullptr;
+      if (resolvedExpected && resolvedExpected->isUnit()) {
+        Rec->AssignedTypeName.clear();
+        return resolvedExpected;
+      }
+    }
     std::vector<ShapeMember> members;
     std::set<std::string> seenFields;
     std::set<std::string> aggregateLifeDeps;
+
+    auto expectedAnon = std::dynamic_pointer_cast<ShapeType>(
+        m_ExpectedType ? resolveType(m_ExpectedType, false) : nullptr);
+    if (!expectedAnon || !expectedAnon->Decl ||
+        expectedAnon->Name.rfind("__Toka_Anon_Rec_", 0) != 0 ||
+        expectedAnon->Decl->Members.size() != Rec->Fields.size()) {
+      expectedAnon.reset();
+    }
 
     Rec->FieldTransfers.assign(Rec->Fields.size(),
                                AggregateTransferKind::Unqualified);
@@ -2397,7 +2394,46 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
       }
       seenFields.insert(f.first);
 
-      auto fieldTypeObj = checkExpr(f.second.get());
+      std::shared_ptr<toka::Type> expectedFieldType;
+      if (expectedAnon) {
+        const auto &expectedMember = expectedAnon->Decl->Members[fieldIndex];
+        if (Type::stripMorphology(expectedMember.Name) ==
+            Type::stripMorphology(f.first)) {
+          expectedFieldType = expectedMember.ResolvedType;
+        } else {
+          expectedAnon.reset();
+        }
+      }
+      auto fieldTypeObj = expectedFieldType
+          ? checkExpr(f.second.get(), expectedFieldType)
+          : checkExpr(f.second.get());
+      if (expectedAnon && expectedFieldType) {
+        auto resolvedExpectedField = resolveType(expectedFieldType, false);
+        if (resolvedExpectedField && resolvedExpectedField->isFunction()) {
+          const Expr *rawFieldExpr = f.second.get();
+          while (rawFieldExpr) {
+            if (auto *unsafeExpr = dynamic_cast<const UnsafeExpr *>(rawFieldExpr))
+              rawFieldExpr = unsafeExpr->Expression.get();
+            else if (auto *castExpr = dynamic_cast<const CastExpr *>(rawFieldExpr))
+              rawFieldExpr = castExpr->Expression.get();
+            else
+              break;
+          }
+          if (auto *closureExpr =
+                  dynamic_cast<const ClosureExpr *>(rawFieldExpr)) {
+            if (!closureExpr->ExplicitCaptures.empty() ||
+                !closureExpr->ImplicitCaptures.empty()) {
+              expectedAnon.reset();
+            }
+          }
+        }
+      }
+      if (expectedAnon && expectedFieldType &&
+          (!fieldTypeObj || !isTypeCompatible(expectedFieldType, fieldTypeObj) ||
+           !preservesIndirectionWriteMonotonicity(expectedFieldType,
+                                                 fieldTypeObj))) {
+        expectedAnon.reset();
+      }
       if (isUnnarrowedBareNullableRawExpr(f.second.get())) {
         DiagnosticEngine::report(getLoc(f.second.get()),
                                  DiagID::ERR_MORPHOLOGY_MISMATCH, "?", "value");
@@ -2427,6 +2463,11 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
 
     Rec->LifeDependencies = aggregateLifeDeps;
     m_LastLifeDependencies.insert(aggregateLifeDeps.begin(), aggregateLifeDeps.end());
+
+    if (expectedAnon) {
+      Rec->AssignedTypeName = expectedAnon->Name;
+      return expectedAnon;
+    }
 
     // 2. Generate Unique Type Name
     // Each anonymous record literal creates a distinct Nominal Type.
@@ -3028,335 +3069,7 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
 
     return current;
   } else if (auto *Cast = dynamic_cast<CastExpr *>(E)) {
-    const size_t castDiagnosticStart = DiagnosticEngine::records().size();
-    Cast->AddressSource.reset();
-    Cast->RawConstruction.reset();
-    Cast->RequiresRawConstruction = false;
-    if (!validateResultCedeSyntax(Cast, Cast->TargetTypeSyntax))
-      return toka::Type::fromString("unknown");
-    validateTypeVisibilityInType(Cast->TargetType, getLoc(Cast));
-    auto targetType = resolveType(
-        Cast->TargetTypeSyntax
-            ? toka::Type::fromSyntax(Cast->TargetTypeSyntax)
-            : toka::Type::fromString(Cast->TargetType));
-    if (containsInternalPlaceOutcome(targetType))
-      error(Cast, DiagID::ERR_PLACE_OUTCOME_INTERNAL_ONLY,
-            targetType->toString());
-    validateHandleGrammar(getLoc(Cast), targetType);
-    const std::vector<std::unique_ptr<Expr>> noCastArguments;
-    CallArgumentRollbackGuard rawConstructionRollback(*this, noCastArguments,
-        Cast->Kind == CastKind::Conversion && Cast->RawWriteRequest &&
-        targetType && targetType->isRawPointer(),
-        false, false);
-    if (m_EnableStage1ExplicitCallerCede && targetType &&
-        (targetType->isRawPointer() || targetType->isAddrType() || targetType->isOAddrType())) {
-      Expr *source = Cast->Expression.get();
-      while (auto *wrapper = dynamic_cast<CastExpr *>(source))
-        source = wrapper->Expression.get();
-      auto *unary = dynamic_cast<UnaryExpr *>(source);
-      auto path = makeAccessPath(source);
-      SymbolInfo *binding = nullptr;
-      std::string name;
-      if (path) CurrentScope->findVariableWithDeref(path.RootName, binding, name);
-      if (dynamic_cast<AddressOfExpr *>(source) ||
-          (unary && unary->Op == TokenType::Ampersand) ||
-          (binding && binding->TypeObj && binding->TypeObj->isReference()))
-        invalidateReturnSourceProof(source);
-    }
-    validateDynTraitObjectSafetyInType(targetType, getLoc(Cast));
-    if (Cast->Kind == CastKind::Implicit) {
-      checkExpr(Cast->Expression.get(), targetType);
-      return targetType;
-    }
-
-    if (Cast->Kind == CastKind::Ascription) {
-      if (auto *closure = dynamic_cast<ClosureExpr *>(Cast->Expression.get())) {
-        std::vector<std::shared_ptr<Type>> parameterTypes;
-        std::shared_ptr<Type> returnType;
-        if (targetType->typeKind == Type::Function) {
-          auto functionType = std::static_pointer_cast<FunctionType>(targetType);
-          parameterTypes = functionType->ParamTypes;
-          returnType = functionType->ReturnType;
-        } else if (targetType->typeKind == Type::DynFn) {
-          auto functionType = std::static_pointer_cast<DynFnType>(targetType);
-          parameterTypes = functionType->ParamTypes;
-          returnType = functionType->ReturnType;
-        }
-        if (returnType) {
-          closure->InjectedParamTypes = std::move(parameterTypes);
-          if (closure->ReturnType.empty() || closure->ReturnType == "unknown")
-            closure->ReturnType = returnType->toString();
-        }
-      }
-    }
-
-    const size_t diagBeforeCastExpr = DiagnosticEngine::records().size();
-    auto srcType = Cast->Kind == CastKind::Ascription
-                       ? checkExpr(Cast->Expression.get(), targetType)
-                       : checkExpr(Cast->Expression.get());
-    const bool castExprHadDiag =
-        DiagnosticEngine::records().size() > diagBeforeCastExpr;
-    if (Cast->RawWriteRequest && Cast->Kind == CastKind::Conversion &&
-        targetType && targetType->isRawPointer() && targetType->getPointeeType()) {
-      auto pointee = targetType->getPointeeType();
-      auto sourcePointee = srcType ? srcType->getPointeeType() : nullptr;
-      if (srcType && (srcType->isAddrType() ||
-                     (sourcePointee && sourcePointee->IsWritable && !sourcePointee->IsBlocked))) {
-        auto writable = std::make_shared<RawPointerType>(pointee->withAttributes(true, pointee->IsNullable, pointee->IsBlocked));
-        targetType = writable->withAttributes(targetType->IsWritable, targetType->IsNullable, targetType->IsBlocked);
-      }
-      // No other source gets upgraded by the binding request. Leave its target
-      // unchanged for the existing cast, provenance and binding-ceiling gates.
-    }
-    Cast->AddressSource = collectRawAddressSource(Cast->Expression.get());
-    if (srcType && srcType->isAddrType() && Cast->Kind == CastKind::Conversion &&
-        targetType && targetType->isRawPointer() && targetType->getPointeeType() &&
-        targetType->getPointeeType()->IsWritable)
-      rawConstructionRollback.arm();
-
-    if (Cast->Kind == CastKind::Ascription) {
-      if (dynamic_cast<UnsetExpr *>(Cast->Expression.get())) {
-        m_LastInitMask = 0;
-        return targetType;
-      }
-      if (targetType && targetType->isRawPointer() && !targetType->IsNullable &&
-          srcType && srcType->isNullType()) {
-        error(Cast, DiagID::ERR_NONZERO_RAW_NULL_FLOW, targetType->toString());
-        return targetType;
-      }
-      if (isUnnarrowedBareNullableRawExpr(Cast->Expression.get()) &&
-          targetType &&
-          (targetType->isPointer() || targetType->isSmartPointer() ||
-           targetType->isReference() || targetType->isAddrType() ||
-           targetType->isOAddrType())) {
-        error(Cast, DiagID::ERR_MORPHOLOGY_MISMATCH, "?", "value");
-        return targetType;
-      }
-      // Resolving an ascription target may already have diagnosed an unknown
-      // type.  Do not turn that primary name-resolution error into a second,
-      // misleading compatibility failure.
-      if (!targetType->isUnknown() && !isTypeCompatible(targetType, srcType)) {
-        error(Cast, DiagID::ERR_TYPE_ASCRIPTION_MISMATCH, Cast->TargetType,
-              srcType ? srcType->toString() : "unknown");
-      }
-      return targetType;
-    }
-
-    if (Cast->Kind == CastKind::Conversion &&
-        isUnnarrowedBareNullableRawExpr(Cast->Expression.get())) {
-      error(Cast, DiagID::ERR_MORPHOLOGY_MISMATCH, "?", "value");
-      return targetType;
-    }
-
-    // Rule: Numeric Casts (Always allowed for standard numeric types)
-    auto srcTypeResolved = resolveType(srcType, true);
-    auto targetTypeResolved = resolveType(targetType, true);
-    bool srcIsNumeric = srcTypeResolved->isInteger() || srcTypeResolved->isFloatingPoint();
-    bool targetIsNumeric =
-        targetTypeResolved->isInteger() || targetTypeResolved->isFloatingPoint();
-
-    // Rule: Pointer Morphologies or Addr
-    bool srcIsAddr = srcType->isAddrType();
-    bool targetIsAddr =
-        (Cast->TargetType == "Addr" || resolveType("Addr") == Cast->TargetType);
-
-    bool srcIsRaw = srcType->isRawPointer();
-    bool targetIsRaw = targetType->isRawPointer();
-
-    bool srcIsOAddr = srcType->isOAddrType();
-    bool targetIsOAddr = (Cast->TargetType == "OAddr" ||
-                          resolveType("OAddr") == Cast->TargetType);
-
-    if (targetIsOAddr) {
-      // [User Directive] as OAddr is special and always safe.
-      // Skip all borrow registration and checks.
-      return targetType;
-    }
-
-    if (srcIsOAddr && !targetIsOAddr) {
-      DiagnosticEngine::report(getLoc(Cast), DiagID::ERR_CAST_MISMATCH,
-                               srcType->toString(), Cast->TargetType);
-      HasError = true;
-    }
-
-    if (srcIsNumeric && targetIsNumeric) {
-      // Normal numeric cast, allow.
-    } else if (targetType->isReference()) {
-      // [Constitution 1.3] Borrow-Cast: var as &Node or var as &var
-      // Re-interpreting identity as a direct borrow view.
-      if (srcType && srcType->isRawPointer() && !m_InUnsafeContext &&
-          !castExprHadDiag) {
-        error(Cast, DiagID::ERR_RAW_POINTEE_ACCESS_REQUIRES_UNSAFE);
-      }
-      auto targetInner = targetType->getPointeeType();
-      auto srcInner =
-          (srcType->isPointer())
-              ? std::dynamic_pointer_cast<toka::PointerType>(srcType)
-                    ->getPointeeType()
-              : srcType;
-
-      bool raisesWritePermission =
-          targetInner && targetInner->IsWritable &&
-          (isReadOnlyReferenceViewExpr(Cast->Expression.get(), CurrentScope) ||
-           !srcInner || !srcInner->IsWritable);
-      if (!isTypeCompatible(targetInner, srcInner) || raisesWritePermission) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-
-      if (srcType->isReference()) {
-        // [Optimization] Source is already a reference.
-        // We are just re-interpreting the type, not creating a new borrow.
-        // Skip registration.
-        return targetType;
-      }
-
-      // Semantic Side-Effect: Register this as a borrow
-      Expr *Traverse = Cast->Expression.get();
-      // Peel Identity Op if present: ^p -> p
-      if (auto *UE = dynamic_cast<UnaryExpr *>(Traverse)) {
-        if (UE->Op == TokenType::Caret || UE->Op == TokenType::Tilde ||
-            UE->Op == TokenType::Star) {
-          Traverse = UE->RHS.get();
-        }
-      }
-
-      while (true) {
-        if (auto *M = dynamic_cast<MemberExpr *>(Traverse)) {
-          Traverse = M->Object.get();
-        } else if (auto *Idx = dynamic_cast<ArrayIndexExpr *>(Traverse)) {
-          Traverse = Idx->Array.get();
-        } else {
-          break;
-        }
-      }
-
-      if (auto *Var = dynamic_cast<VariableExpr *>(Traverse)) {
-        SymbolInfo *Info = nullptr;
-        if (CurrentScope->findSymbol(Var->Name, Info)) {
-          // [Fix] Trace to Source for Borrow Registration
-          SymbolInfo *EffectiveInfo = Info;
-          std::string EffectiveName = Var->Name;
-          EffectiveInfo = resolveBorrowSource(EffectiveInfo, EffectiveName);
-
-          if (!m_InLHS) {
-            bool isExclusive = targetInner->IsWritable;
-            std::string pathToBorrow = EffectiveName;
-            if (!pathToBorrow.empty()) {
-               if (!PALCheckerState.recordBorrow(
-                       canonicalizeAccessPath(makeAccessPath(pathToBorrow)),
-                       isExclusive, Cast->Loc)) {
-                   error(Cast, DiagID::ERR_BORROW_MUT, pathToBorrow);
-                   if (PALCheckerState.lastConflict()) {
-                     recordPALConflict(
-                         Cast,
-                         isExclusive
-                             ? PALOperationClass::ExclusivePayloadBorrow
-                             : PALOperationClass::SharedPayloadBorrow,
-                         canonicalizeAccessPath(makeAccessPath(pathToBorrow)),
-                         *PALCheckerState.lastConflict());
-                   }
-               }
-               m_LastBorrowSource = pathToBorrow;
-            }
-          }
-        }
-      }
-    } else if (!m_InUnsafeContext && targetType->isSmartPointer() && !srcType->isSmartPointer() &&
-               !srcType->isNullType()) {
-      error(Cast, DiagID::ERR_SMART_PTR_FROM_STACK, Cast->TargetType[0]);
-    } else if (!m_InUnsafeContext && targetIsRaw &&
-               (srcType->isUniquePtr() || srcType->isSharedPtr())) {
-      error(Cast, DiagID::ERR_SEMA_IDENTITY_INTRUSION_MANAGED_MEMORY_CANNOT, srcType->toString(), Cast->TargetType);
-    } else if (targetIsAddr) {
-      if (!(srcIsAddr || srcIsRaw || srcIsNumeric || srcType->isUniquePtr() || srcType->isSharedPtr() || srcType->isReference())) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-    } else if (srcIsAddr) {
-      if (!(targetIsAddr || targetIsRaw || targetIsNumeric)) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-    } else if (targetIsOAddr) {
-      if (!srcType->isPointer()) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-    } else if (targetIsRaw) {
-      bool srcIsStr = srcType->isStringType();
-      bool srcIsNull = srcType->isNullType();
-      auto isKnownZeroAddress = [&](auto &&self, const Expr *expr) -> bool {
-        if (auto *number = dynamic_cast<const NumberExpr *>(expr))
-          return number->Value == 0;
-        if (auto *variable = dynamic_cast<const VariableExpr *>(expr))
-          return variable->Name == "ADDR0";
-        if (auto *innerCast = dynamic_cast<const CastExpr *>(expr))
-          return self(self, innerCast->Expression.get());
-        return false;
-      };
-      if (srcIsNull && !targetType->IsNullable) {
-        error(Cast, DiagID::ERR_NONZERO_RAW_NULL_FLOW,
-              targetType->toString());
-      }
-      if (!targetType->IsNullable &&
-          isKnownZeroAddress(isKnownZeroAddress, Cast->Expression.get())) {
-        error(Cast, DiagID::ERR_NONZERO_RAW_NULL_FLOW,
-              targetType->toString());
-      }
-      if (srcIsRaw && srcType->IsNullable && !targetType->IsNullable) {
-        error(Cast, DiagID::ERR_NONZERO_RAW_NULL_FLOW,
-              targetType->toString());
-      }
-      if (!(srcIsAddr || srcIsRaw || srcIsNumeric || srcIsStr || srcIsNull ||
-            srcType->isUniquePtr() ||
-            srcType->isSharedPtr() || srcType->isReference())) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-    } else if (srcIsRaw) {
-      if (!(targetIsAddr || targetIsRaw || targetIsNumeric || (m_InUnsafeContext && targetType->isSmartPointer()) || targetType->isReference())) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-    } else if (!srcType->equals(*targetType)) {
-      // Legacy union reinterpretation and enum casting
-      auto srcTypeResolved = resolveType(srcType);
-      bool srcIsUnion = false;
-      bool srcIsEnum = false;
-      std::shared_ptr<ShapeType> st = nullptr;
-      if (srcTypeResolved->isShape()) {
-        st = std::dynamic_pointer_cast<ShapeType>(srcTypeResolved);
-        if (st->Decl && st->Decl->Kind == ShapeKind::Union) {
-          srcIsUnion = true;
-        } else if (st->Decl && st->Decl->Kind == ShapeKind::Enum) {
-          srcIsEnum = true;
-        }
-      }
-
-      if (srcIsEnum && targetIsNumeric) {
-        // Enum can be cast to an integer Discriminant. Valid.
-      } else if (srcIsUnion) {
-        bool found = false;
-        for (const auto &M : st->Decl->Members) {
-          auto mType = getPhysicalType(M);
-          if (mType && targetType->equals(*mType)) {
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-                Cast->TargetType);
-        }
-      } else if (!isTypeCompatible(targetType, srcType)) {
-        error(Cast, DiagID::ERR_CAST_MISMATCH, srcType->toString(),
-              Cast->TargetType);
-      }
-    }
-
-    prepareUnsafeRawConstruction(Cast, srcType, targetType, castDiagnosticStart);
-    return targetType;
+    return checkCastExpr(Cast);
   } else if (auto *Bin = dynamic_cast<BinaryExpr *>(E)) {
     return checkBinaryExpr(Bin);
   } else if (auto *ie = dynamic_cast<IfExpr *>(E)) {

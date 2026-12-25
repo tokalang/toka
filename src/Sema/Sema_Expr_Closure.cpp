@@ -328,7 +328,27 @@ std::shared_ptr<toka::Type> Sema::checkClosureExpr(ClosureExpr *Clo) {
   auto oldAccessed = m_AccessedVariables;
   m_AccessedVariables.clear();
   auto *oldClosureCaptureRootScope = m_ClosureCaptureRootScope;
-  
+
+  if (Clo->InjectedParamTypes.empty() && m_ExpectedType) {
+    auto expectedCallable = resolveType(m_ExpectedType, true);
+    std::vector<std::shared_ptr<Type>> expectedParamTypes;
+    std::shared_ptr<Type> expectedRetType;
+    if (expectedCallable && expectedCallable->typeKind == Type::Function) {
+      auto ft = std::static_pointer_cast<FunctionType>(expectedCallable);
+      expectedParamTypes = ft->ParamTypes;
+      expectedRetType = ft->ReturnType;
+    } else if (expectedCallable && expectedCallable->typeKind == Type::DynFn) {
+      auto dt = std::static_pointer_cast<DynFnType>(expectedCallable);
+      expectedParamTypes = dt->ParamTypes;
+      expectedRetType = dt->ReturnType;
+    }
+    if (expectedRetType) {
+      Clo->InjectedParamTypes = std::move(expectedParamTypes);
+      if (Clo->ReturnType.empty() || Clo->ReturnType == "unknown")
+        Clo->ReturnType = expectedRetType->toString();
+    }
+  }
+
   auto oldFuncRetType = CurrentFunctionReturnType;
   CurrentFunctionReturnType = Clo->ReturnType;
 

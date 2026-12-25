@@ -72,9 +72,13 @@ def main():
                         source + " emitted an artifact on rejection")
 
         normal, _ = parity("validation_rollback.tk", False)
-        require("error[E04606]" in normal.stderr and "E0438" not in normal.stderr and
+        require("error[E0497]" in normal.stderr and "E0438" not in normal.stderr and
                 "E0410" not in normal.stderr,
                 "Normal validation failure leaked cede invalidation")
+        normal, _ = parity("validation_as_rollback.tk", False)
+        require("error[E0450]" in normal.stderr and "E0438" not in normal.stderr and
+                "E0410" not in normal.stderr,
+                "Normal as-conversion validation failure leaked cede invalidation")
         normal, _ = parity("copy_use_after_discard.tk", False)
         require("error[E0438]" in normal.stderr,
                 "Copy source remained live after explicit cede")

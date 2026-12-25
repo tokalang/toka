@@ -2351,7 +2351,9 @@ void CodeGen::genGlobal(const Stmt *stmt) {
     if (var->Init) {
       // Try resolving type hint first
       llvm::Type *hintType = nullptr;
-      if (!var->TypeName.empty()) {
+      if (var->ResolvedType && !var->ResolvedType->isUnknown()) {
+        hintType = getLLVMType(var->ResolvedType);
+      } else if (!var->TypeName.empty()) {
         hintType = resolveType(var->TypeName, var->IsRawPointer);
       }
 
@@ -2366,7 +2368,9 @@ void CodeGen::genGlobal(const Stmt *stmt) {
     }
 
     llvm::Type *type = nullptr;
-    if (!var->TypeName.empty()) {
+    if (var->ResolvedType && !var->ResolvedType->isUnknown()) {
+      type = getLLVMType(var->ResolvedType);
+    } else if (!var->TypeName.empty()) {
       type = resolveType(var->TypeName, var->IsRawPointer);
     } else if (initVal) {
       type = initVal->getType();

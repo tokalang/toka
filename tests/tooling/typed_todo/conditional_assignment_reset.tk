@@ -3,7 +3,7 @@ fn select() -> i32 {
     auto slot# = 0:i32
     slot = answer
     slot = 0
-    auto observed = slot:i32
+    auto observed = slot
     return observed
 }
 

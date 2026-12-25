@@ -1377,7 +1377,7 @@ fn main() -> i32 {
     if cmd.eq(string::from("build")) {
         auto use_forge# = false
         auto extra_args# = Vec<string>::new()
-        auto idx# = (2 + shift) as i32:i32
+        auto idx# = (2 + shift) as i32
         loop idx < argc {
             auto arg = env::get_arg(idx)
             if arg.eq(string::from("--forge")) || arg.eq(string::from("-f")) {
@@ -1392,7 +1392,7 @@ fn main() -> i32 {
     
     if cmd.eq(string::from("run")) {
         auto use_forge# = false
-        auto idx# = (2 + shift) as i32:i32
+        auto idx# = (2 + shift) as i32
         auto single_file# = string::from("")
         auto runtime_args# = Vec<string>::new()
         auto runtime_started# = false

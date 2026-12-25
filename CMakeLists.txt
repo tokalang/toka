@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-w")
 endif()
 
-project(TokaCompiler VERSION 0.20.1 LANGUAGES C CXX)
+project(TokaCompiler VERSION 0.21.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CTest)
 # Keep ordinary reconfiguration on the version declared above.  A cached
@@ -744,6 +744,11 @@ if(BUILD_TESTING)
                 ${CMAKE_SOURCE_DIR}/tools/scripts/test_raw_pointer_unsafe_0201.py
                 --build-dir ${CMAKE_BINARY_DIR})
         set_tests_properties(toka_raw_pointer_unsafe_0201 PROPERTIES TIMEOUT 300)
+        add_test(NAME toka_colon_ascription_0210
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/scripts/test_colon_ascription_0210.py
+                --build-dir ${CMAKE_BINARY_DIR})
+        set_tests_properties(toka_colon_ascription_0210 PROPERTIES TIMEOUT 300)
         set(_toka_compiler_driven_tests
             toka_call_transfer_shadow_m1
             toka_generic_body_call_qualification_stage0
@@ -774,7 +779,8 @@ if(BUILD_TESTING)
             toka_compositional_convergence
             toka_018_stage1_verification
             toka_019_encap_visibility
-            toka_raw_pointer_unsafe_0201)
+            toka_raw_pointer_unsafe_0201
+            toka_colon_ascription_0210)
         set_tests_properties(${_toka_compiler_driven_tests} PROPERTIES
             ENVIRONMENT "TOKA_LIB=${CMAKE_SOURCE_DIR}/lib")
     endif()

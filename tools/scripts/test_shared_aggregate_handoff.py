@@ -30,7 +30,7 @@ def make_case(destination, source_kind, action):
     payload = "value"
     value = identity if action == "copy" else "cede " + identity
     if action == "wrapped":
-        value = "unsafe ((cede unsafe " + identity + "):~Cell)"
+        value = "unsafe ((cede unsafe " + identity + "))"
     ctor = {"enum": "Option<~Cell>::Some(" + value + ")",
             "struct": "Holder(~value=" + value + ")",
             "record": "(value=" + value + ")"}[destination]

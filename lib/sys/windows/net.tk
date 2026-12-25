@@ -70,7 +70,7 @@ fn fill_sockaddr_in(*addr_buf#: char, ip: usize, port: i32) -> bool {
         p_family = 2:u16
 
         // Offset 2: port (u16)
-        auto nport = libc_htons(port as u16):u16
+        auto nport = libc_htons(port as u16)
         auto *p_port# = unsafe (((base_addr + 2) as Addr) as *u16)
         p_port = nport
 

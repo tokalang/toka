@@ -843,6 +843,7 @@ bool ModuleResolver::parseRecursive(const std::string &filename,
   module->IsInterface = finalIsInterface;
   module->HasLocalBodyPolicy = finalIsInterface &&
       meta.LocalBodyPolicy == TOKA_LOCAL_BODY_POLICY;
+  std::set<std::string> seen;
   if (module->HasLocalBodyPolicy) {
     std::map<std::string, FunctionDecl *> definitions;
     std::set<FunctionDecl *> templates;
@@ -856,7 +857,6 @@ bool ModuleResolver::parseRecursive(const std::string &filename,
           templates.insert(module->Impls[i]->Methods[j].get());
       }
     std::istringstream entries(meta.LocalBodyDefinitions);
-    std::set<std::string> seen;
     std::string id;
     while (std::getline(entries, id, ',')) {
       auto found = definitions.find(id);
@@ -874,6 +874,40 @@ bool ModuleResolver::parseRecursive(const std::string &filename,
       DiagnosticEngine::report(DiagLoc{}, DiagID::ERR_FILE_IO,
                                "Missing executable interface definitions");
       return false;
+    }
+  }
+  if (finalIsInterface) {
+    for (size_t i = 0; i < module->Functions.size(); ++i) {
+      auto *fn = module->Functions[i].get();
+      const bool isOutcomeContractBody =
+          fn && fn->GenericParams.empty() && !fn->OutcomeContract.empty();
+      if (fn && fn->Body && !isOutcomeContractBody &&
+          (!module->HasLocalBodyPolicy ||
+           !seen.count("f/" + std::to_string(i)))) {
+        DiagnosticEngine::report(
+            DiagLoc{}, DiagID::ERR_FILE_IO,
+            "Missing executable interface policy or definitions");
+        return false;
+      }
+    }
+    for (size_t i = 0; i < module->Impls.size(); ++i) {
+      if (!module->Impls[i])
+        continue;
+      for (size_t j = 0; j < module->Impls[i]->Methods.size(); ++j) {
+        auto *method = module->Impls[i]->Methods[j].get();
+        const bool isOutcomeContractBody =
+            method && module->Impls[i]->GenericParams.empty() &&
+            method->GenericParams.empty() && !method->OutcomeContract.empty();
+        if (method && method->Body && !isOutcomeContractBody &&
+            (!module->HasLocalBodyPolicy ||
+             !seen.count("i/" + std::to_string(i) + "/" +
+                         std::to_string(j)))) {
+          DiagnosticEngine::report(
+              DiagLoc{}, DiagID::ERR_FILE_IO,
+              "Missing executable interface policy or definitions");
+          return false;
+        }
+      }
     }
   }
   module->IsTrustedSystemModule =

@@ -8829,6 +8829,12 @@ PhysEntity CodeGen::genArrayExpr(const ArrayExpr *expr) {
 }
 
 PhysEntity CodeGen::genAnonymousRecordExpr(const AnonymousRecordExpr *expr) {
+  if (expr->Fields.empty() && expr->ResolvedType &&
+      expr->ResolvedType->isUnit()) {
+    llvm::Type *unitTy = getLLVMType(expr->ResolvedType);
+    return PhysEntity(llvm::Constant::getNullValue(unitTy), "()", unitTy,
+                      false);
+  }
   std::string uniqueName = expr->AssignedTypeName;
   if (uniqueName.empty()) {
     error(expr, DiagID::ERR_CODEGEN_ANONYMOUS_RECORD_MISSING_TYPE_NAME);
@@ -8872,6 +8878,107 @@ PhysEntity CodeGen::genAnonymousRecordExpr(const AnonymousRecordExpr *expr) {
       emitAcquire(val, fieldExpr->ResolvedType->getPointeeType());
     }
 
+    llvm::Type *elemTy =
+        llvm::cast<llvm::StructType>(recType)->getElementType(i);
+    if (val->getType() != elemTy) {
+      if (val->getType()->isIntegerTy() && elemTy->isIntegerTy() &&
+          val->getType()->getIntegerBitWidth() < elemTy->getIntegerBitWidth()) {
+        bool isSigned = fieldExpr && fieldExpr->ResolvedType &&
+                        fieldExpr->ResolvedType->isSignedInteger();
+        val = isSigned ? m_Builder.CreateSExt(val, elemTy)
+                       : m_Builder.CreateZExt(val, elemTy);
+      } else if (val->getType()->isFloatingPointTy() &&
+                 elemTy->isFloatingPointTy() &&
+                 val->getType()->getPrimitiveSizeInBits() <
+                     elemTy->getPrimitiveSizeInBits()) {
+        val = m_Builder.CreateFPExt(val, elemTy);
+      } else if (elemTy->isStructTy() &&
+                 (elemTy->getStructNumElements() == 2 ||
+                  elemTy->getStructNumElements() == 3) &&
+                 elemTy->getStructElementType(0)->isPointerTy() &&
+                 elemTy->getStructElementType(1)->isPointerTy() &&
+                 fieldExpr && fieldExpr->ResolvedType &&
+                 fieldExpr->ResolvedType->isShape()) {
+        auto shp =
+            std::static_pointer_cast<toka::ShapeType>(fieldExpr->ResolvedType);
+        if (shp->Name.rfind("__Closure_", 0) == 0) {
+          bool isDynFn = elemTy->getStructNumElements() == 3;
+          llvm::Type *envTy = val->getType();
+          llvm::Value *envPtrAddr = nullptr;
+          std::string invokeName = shp->Name + "___invoke";
+          llvm::Function *invokeFn = m_Module->getFunction(invokeName);
+          if (isDynFn) {
+            llvm::Type *objTy = getLLVMType(fieldExpr->ResolvedType);
+            llvm::Value *environmentValue =
+                envTy->isPointerTy() ? m_Builder.CreateLoad(objTy, val) : val;
+            envPtrAddr = emitDynFnEnvironmentAllocation(objTy, environmentValue);
+          } else {
+            const Expr *rawFieldExpr = fieldExpr;
+            while (rawFieldExpr) {
+              if (auto *unsafeExpr =
+                      dynamic_cast<const UnsafeExpr *>(rawFieldExpr))
+                rawFieldExpr = unsafeExpr->Expression.get();
+              else if (auto *castExpr =
+                           dynamic_cast<const CastExpr *>(rawFieldExpr))
+                rawFieldExpr = castExpr->Expression.get();
+              else
+                break;
+            }
+            const auto *closureExpr =
+                dynamic_cast<const ClosureExpr *>(rawFieldExpr);
+            auto *envStructTy = llvm::dyn_cast_or_null<llvm::StructType>(
+                getLLVMType(fieldExpr->ResolvedType));
+            if (!shp->Decl || !shp->Decl->Members.empty() ||
+                (closureExpr && (!closureExpr->ExplicitCaptures.empty() ||
+                                 !closureExpr->ImplicitCaptures.empty())) ||
+                !envStructTy || envStructTy->getNumElements() != 0 ||
+                !invokeFn) {
+              error(fieldExpr, DiagID::ERR_CODEGEN,
+                    "thin fn field in anonymous record requires a capture-free closure");
+              return nullptr;
+            }
+            auto *emptyEnv = m_Module->getGlobalVariable(
+                "__toka_empty_fn_environment", true);
+            if (!emptyEnv) {
+              emptyEnv = new llvm::GlobalVariable(
+                  *m_Module, m_Builder.getInt8Ty(), true,
+                  llvm::GlobalValue::PrivateLinkage, m_Builder.getInt8(0),
+                  "__toka_empty_fn_environment");
+            }
+            envPtrAddr = emptyEnv;
+          }
+          llvm::Value *opaqueEnv = m_Builder.CreatePointerCast(
+              envPtrAddr, llvm::PointerType::getUnqual(m_Context));
+          if (invokeFn) {
+            llvm::Value *opaqueFunc = m_Builder.CreatePointerCast(
+                invokeFn, llvm::PointerType::getUnqual(m_Context));
+            llvm::Value *fatPtr = llvm::UndefValue::get(elemTy);
+            fatPtr = m_Builder.CreateInsertValue(fatPtr, opaqueEnv, 0);
+            fatPtr = m_Builder.CreateInsertValue(fatPtr, opaqueFunc, 1);
+            if (isDynFn) {
+              std::string dropName = "Encap_" + shp->Name + "_drop";
+              llvm::Function *dropFn = m_Module->getFunction(dropName);
+              if (!dropFn)
+                dropFn = getOrCreateDropCascadeHelper(shp->Name);
+              llvm::Value *opaqueDrop = llvm::ConstantPointerNull::get(
+                  llvm::PointerType::getUnqual(m_Context));
+              if (dropFn)
+                opaqueDrop = m_Builder.CreatePointerCast(
+                    dropFn, llvm::PointerType::getUnqual(m_Context));
+              fatPtr = m_Builder.CreateInsertValue(fatPtr, opaqueDrop, 2);
+            }
+            val = fatPtr;
+          }
+        }
+      }
+    }
+
+    if (val->getType() != elemTy) {
+      error(fieldExpr, DiagID::ERR_CODEGEN,
+            "anonymous record field physical type mismatch in CodeGen");
+      return nullptr;
+    }
+
     m_Builder.CreateStore(val, ptr);
   }
 
@@ -8903,6 +9010,11 @@ llvm::Constant *CodeGen::genConstant(const Expr *expr, llvm::Type *targetType) {
   }
 
   if (auto *rec = dynamic_cast<const AnonymousRecordExpr *>(expr)) {
+    if (rec->Fields.empty() && rec->ResolvedType &&
+        rec->ResolvedType->isUnit()) {
+      llvm::Type *unitTy = getLLVMType(rec->ResolvedType);
+      return llvm::Constant::getNullValue(unitTy);
+    }
     std::string uniqueName = rec->AssignedTypeName;
     if (uniqueName.empty())
       return nullptr;
@@ -8934,11 +9046,13 @@ llvm::Constant *CodeGen::genConstant(const Expr *expr, llvm::Type *targetType) {
   }
 
   if (auto *cast = dynamic_cast<const CastExpr *>(expr)) {
-    llvm::Type *destTy = resolveType(cast->TargetType, false);
+    llvm::Type *destTy = cast->ResolvedType
+                             ? getLLVMType(cast->ResolvedType)
+                             : resolveType(cast->TargetType, false);
     if (!destTy)
       return nullptr;
 
-    llvm::Constant *rhs = genConstant(cast->Expression.get());
+    llvm::Constant *rhs = genConstant(cast->Expression.get(), destTy);
     if (!rhs)
       return nullptr;
 

@@ -27,7 +27,7 @@ def main():
             _, separator, declarations = text.partition('\n\n')
             assert separator, text
             digest = 14695981039346656037
-            for byte in ('// @language_epoch 0.20\n// @encap_epoch 0.19\n' + declarations).encode('utf-8'):
+            for byte in ('// @local_body_policy checked-local-v2\n// @language_epoch 0.21\n// @encap_epoch 0.19\n' + declarations).encode('utf-8'):
                 digest = ((digest ^ byte) * 1099511628211) & ((1 << 64) - 1)
             text, count = re.subn(
                 r'(?m)^// @meta replay_surface_hash: [0-9a-f]{16}$',
@@ -45,7 +45,7 @@ def main():
             (work/'lib.tk').write_text(source)
             run([tokac, '-c', '--emit-interface', 'lib.tk', '-o', 'lib.o'])
             interface = (work/'lib.tki').read_text()
-            assert 'local_body_policy: checked-local-v1-0201' in interface, interface
+            assert 'local_body_policy: checked-local-v2' in interface, interface
             (work/'lib.tk').unlink()
             return interface
 
@@ -87,8 +87,8 @@ pub fn make() -> fn(i32) -> i32 {
         print('PASS checked helper/factory executes despite old provider', flush=True)
 
         write_interface(re.sub(r'^// @meta local_body_(policy|definitions):.*\n', '', original, flags=re.M))
-        check(consumer, 1, 'E04661')
-        write_interface(original.replace('checked-local-v1-0201', 'checked-local-unsupported'))
+        check(consumer, 1, 'E0901')
+        write_interface(original.replace('checked-local-v2', 'checked-local-unsupported'))
         check(consumer, 1, 'E0901')
         current_version = re.search(
             r'(?m)^// @meta compiler_version: ([^\n]+)$', original).group(1)
@@ -213,7 +213,7 @@ pub fn take(cede bundle: Bundle) -> async i32 { cede bundle; return 7 }
         unassociated = re.sub(r'local_body_definitions: .*',
                              'local_body_definitions: ' + ','.join(x for x in definitions if x != 'i/0/0'), changed)
         write_interface(unassociated)
-        check(enum_consumer, 1, 'executable interface dependency')
+        check(enum_consumer, 1, 'Missing executable interface policy or definitions')
         bodyless, count = re.subn(r'(fn drop\([^\n]+) \{[^}]+\}', r'\1', changed)
         assert count == 1
         write_interface(bodyless)
@@ -288,7 +288,7 @@ fn main() -> i32 {
         prefix = '''import ./lib::{second}
 import std/task::{block_on}
 fn wait_value<T>(task: TaskHandle<T>) -> T <- task {
-    auto result = task.wait:T
+    auto result = task.wait
     return cede result
 }
 '''

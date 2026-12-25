@@ -465,9 +465,200 @@ bool areStructsStructurallyCompatible(Sema *sema, const std::string &targetName,
     auto tType = Sema::getPhysicalType(tMem);
     auto sType = Sema::getPhysicalType(sMem);
     
-    if (!sema->isTypeCompatible(tType, sType)) {
+    if (!sema->isTypeCompatible(tType, sType) ||
+        !sema->preservesIndirectionWriteMonotonicity(tType, sType)) {
       return false;
     }
+  }
+  return true;
+}
+
+static int numericTypeBitWidth(const std::string &name) {
+  if (name == "i8" || name == "u8" || name == "char")
+    return 8;
+  if (name == "i16" || name == "u16")
+    return 16;
+  if (name == "i32" || name == "u32" || name == "f32")
+    return 32;
+  if (name == "i64" || name == "u64" || name == "f64")
+    return 64;
+  if (name == "usize" || name == "isize" || name == "Addr" ||
+      name == "OAddr") {
+    if (!toka::Parser::TargetTriple.empty()) {
+      const std::string &triple = toka::Parser::TargetTriple;
+      const bool is32 =
+          triple.find("wasm32") != std::string::npos ||
+          triple.find("i386") != std::string::npos ||
+          triple.find("i686") != std::string::npos ||
+          (triple.find("arm") != std::string::npos &&
+           triple.find("64") == std::string::npos &&
+           triple.find("armv8") == std::string::npos);
+      if (is32)
+        return 32;
+    }
+    return 64;
+  }
+  return 0;
+}
+
+bool Sema::preservesIndirectionWriteMonotonicity(
+    const std::shared_ptr<toka::Type> &Target,
+    const std::shared_ptr<toka::Type> &Source,
+    bool behindIndirection) {
+  auto t = resolveType(Target, false);
+  auto s = resolveType(Source, false);
+  if (!t || !s || t->isUnknown() || s->isUnknown() || s->isNever())
+    return true;
+
+  if (t->isPointer() || t->isSmartPointer() || t->isReference()) {
+    if (s->isNullType())
+      return t->isRawPointer() && t->IsNullable;
+    if (!(s->isPointer() || s->isSmartPointer() || s->isReference()))
+      return false;
+    if (t->typeKind != s->typeKind)
+      return false;
+    if (behindIndirection) {
+      if (t->IsWritable && (!s->IsWritable || s->IsBlocked))
+        return false;
+      if (t->IsNullable != s->IsNullable)
+        return false;
+    } else {
+      if (!t->IsNullable && s->IsNullable)
+        return false;
+    }
+    return preservesIndirectionWriteMonotonicity(
+        t->getPointeeType(), s->getPointeeType(), /*behindIndirection=*/true);
+  }
+
+  if (behindIndirection && t->IsWritable && (!s->IsWritable || s->IsBlocked))
+    return false;
+
+  if (t->isSlice() || s->isSlice()) {
+    auto tSl = std::dynamic_pointer_cast<toka::SliceType>(t);
+    auto sSl = std::dynamic_pointer_cast<toka::SliceType>(s);
+    if (!tSl || !sSl)
+      return false;
+    return preservesIndirectionWriteMonotonicity(
+        tSl->ElementType, sSl->ElementType, /*behindIndirection=*/true);
+  }
+
+  if (t->isArray() || s->isArray()) {
+    auto tArr = std::dynamic_pointer_cast<toka::ArrayType>(t);
+    auto sArr = std::dynamic_pointer_cast<toka::ArrayType>(s);
+    if (!tArr || !sArr || tArr->Size != sArr->Size ||
+        tArr->SymbolicSize != sArr->SymbolicSize)
+      return false;
+    return preservesIndirectionWriteMonotonicity(
+        tArr->ElementType, sArr->ElementType, /*behindIndirection=*/true);
+  }
+
+  if (t->typeKind == toka::Type::Primitive &&
+      s->typeKind == toka::Type::Primitive) {
+    if (t->getSoulName() == s->getSoulName())
+      return true;
+    if (behindIndirection)
+      return false;
+    auto primT = std::dynamic_pointer_cast<toka::PrimitiveType>(t);
+    auto primS = std::dynamic_pointer_cast<toka::PrimitiveType>(s);
+    if (primT && primS) {
+      if (primT->isInteger() && primS->isInteger()) {
+        int sW = numericTypeBitWidth(primS->Name);
+        int tW = numericTypeBitWidth(primT->Name);
+        return sW > 0 && tW > 0 && tW > sW &&
+               (!primS->isSignedInteger() || primT->isSignedInteger());
+      }
+      if (primT->isFloatingPoint() && primS->isFloatingPoint()) {
+        int sW = numericTypeBitWidth(primS->Name);
+        int tW = numericTypeBitWidth(primT->Name);
+        return sW > 0 && tW > 0 && tW > sW;
+      }
+    }
+    return false;
+  }
+
+  if ((t->isFunction() || t->isDynFn()) && s->isShape() &&
+      s->getSoulName().rfind("__Closure_", 0) == 0) {
+    if (behindIndirection)
+      return false;
+    if (t->isFunction()) {
+      auto it = ShapeMap.find(s->getSoulName());
+      if (it == ShapeMap.end() || !it->second || !it->second->Members.empty())
+        return false;
+    }
+    return true;
+  }
+
+  if (isAnonymousRecord(t) && isAnonymousRecord(s)) {
+    auto tIt = ShapeMap.find(t->getSoulName());
+    auto sIt = ShapeMap.find(s->getSoulName());
+    if (tIt == ShapeMap.end() || sIt == ShapeMap.end() || !tIt->second ||
+        !sIt->second ||
+        tIt->second->Members.size() != sIt->second->Members.size())
+      return false;
+    for (size_t i = 0; i < tIt->second->Members.size(); ++i) {
+      if (tIt->second->Members[i].Name != sIt->second->Members[i].Name)
+        return false;
+      if (!preservesIndirectionWriteMonotonicity(
+              Sema::getPhysicalType(tIt->second->Members[i]),
+              Sema::getPhysicalType(sIt->second->Members[i]),
+              /*behindIndirection=*/true))
+        return false;
+    }
+    return true;
+  }
+
+  if (t->isFunction() || t->isDynFn() || s->isFunction() || s->isDynFn()) {
+    if (t->typeKind != s->typeKind)
+      return false;
+    if (behindIndirection) {
+      auto cleanT = t->withAttributes(false, false, false);
+      auto cleanS = s->withAttributes(false, false, false);
+      return cleanT && cleanS && cleanT->equals(*cleanS);
+    }
+    if (t->isFunction()) {
+      auto tf = std::static_pointer_cast<toka::FunctionType>(t);
+      auto sf = std::static_pointer_cast<toka::FunctionType>(s);
+      if (tf->ParamTypes.size() != sf->ParamTypes.size() ||
+          tf->IsVariadic != sf->IsVariadic ||
+          static_cast<int>(sf->ReceiverMode) >
+              static_cast<int>(tf->ReceiverMode))
+        return false;
+      if (!preservesIndirectionWriteMonotonicity(tf->ReturnType, sf->ReturnType,
+                                                 false))
+        return false;
+      for (size_t i = 0; i < tf->ParamTypes.size(); ++i) {
+        if (!preservesIndirectionWriteMonotonicity(
+                tf->ParamTypes[i], sf->ParamTypes[i],
+                /*behindIndirection=*/true))
+          return false;
+      }
+    } else {
+      auto td = std::static_pointer_cast<toka::DynFnType>(t);
+      auto sd = std::static_pointer_cast<toka::DynFnType>(s);
+      if (td->ParamTypes.size() != sd->ParamTypes.size() ||
+          static_cast<int>(sd->ReceiverMode) >
+              static_cast<int>(td->ReceiverMode))
+        return false;
+      if (!preservesIndirectionWriteMonotonicity(td->ReturnType, sd->ReturnType,
+                                                 false))
+        return false;
+      for (size_t i = 0; i < td->ParamTypes.size(); ++i) {
+        if (!preservesIndirectionWriteMonotonicity(
+                td->ParamTypes[i], sd->ParamTypes[i],
+                /*behindIndirection=*/true))
+          return false;
+      }
+    }
+    return true;
+  }
+
+  if (t->typeKind != s->typeKind)
+    return false;
+  if (std::dynamic_pointer_cast<toka::ShapeType>(t) ||
+      std::dynamic_pointer_cast<toka::ShapeType>(s)) {
+    auto cleanT = t->withAttributes(false, false, false);
+    auto cleanS = s->withAttributes(false, false, false);
+    return cleanT && cleanS && cleanT->equals(*cleanS);
   }
   return true;
 }
@@ -1563,32 +1754,12 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
     }
   }
 
-  // Numeric Widening (Lossless)
-  auto getNumericBitWidth = [](const std::string& name) -> int {
-    if (name == "i8" || name == "u8" || name == "char") return 8;
-    if (name == "i16" || name == "u16") return 16;
-    if (name == "i32" || name == "u32" || name == "f32") return 32;
-    if (name == "i64" || name == "u64" || name == "f64") return 64;
-    if (name == "usize" || name == "isize" || name == "Addr" || name == "OAddr") {
-      if (!toka::Parser::TargetTriple.empty()) {
-        std::string triple = toka::Parser::TargetTriple;
-        bool is32 = (triple.find("wasm32") != std::string::npos ||
-                     triple.find("i386") != std::string::npos ||
-                     triple.find("i686") != std::string::npos ||
-                     (triple.find("arm") != std::string::npos && triple.find("64") == std::string::npos && triple.find("armv8") == std::string::npos));
-        if (is32) return 32;
-      }
-      return 64;
-    }
-    return 0;
-  };
-
   auto primT = std::dynamic_pointer_cast<toka::PrimitiveType>(T);
   auto primS = std::dynamic_pointer_cast<toka::PrimitiveType>(S);
   if (primT && primS) {
     if (primT->isInteger() && primS->isInteger()) {
-      int sW = getNumericBitWidth(primS->Name);
-      int tW = getNumericBitWidth(primT->Name);
+      int sW = numericTypeBitWidth(primS->Name);
+      int tW = numericTypeBitWidth(primT->Name);
       bool sSigned = primS->isSignedInteger();
       bool tSigned = primT->isSignedInteger();
 
@@ -1603,8 +1774,8 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
     }
     
     if (primT->isFloatingPoint() && primS->isFloatingPoint()) {
-      int sW = getNumericBitWidth(primS->Name);
-      int tW = getNumericBitWidth(primT->Name);
+      int sW = numericTypeBitWidth(primS->Name);
+      int tW = numericTypeBitWidth(primT->Name);
       if (sW > 0 && tW > 0 && tW > sW) {
         return true; 
       }

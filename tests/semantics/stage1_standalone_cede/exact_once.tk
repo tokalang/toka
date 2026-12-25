@@ -35,7 +35,7 @@ fn main() -> i32 {
         unsafe (cede outer)
         if trace != 12345 { return 6 }
         auto ascribed = Token(id = 6)
-        cede (ascribed:Token)
+        cede (ascribed)
         if trace != 123456 { return 7 }
         discard(Token(id = 7))
         discard_copy(9)

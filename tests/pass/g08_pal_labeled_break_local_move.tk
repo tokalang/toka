@@ -9,7 +9,7 @@ fn main() -> i32 {
                 break to outer
             }
         }
-    }:()
+    }
 
     return 0
 }

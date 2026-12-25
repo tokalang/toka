@@ -6,7 +6,7 @@ fn select(flag: bool) -> i32 {
     } else {
         slot = 0
     }
-    auto observed = slot:i32
+    auto observed = slot
     return observed
 }
 

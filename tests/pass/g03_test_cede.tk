@@ -1,7 +1,7 @@
 import core/types::{Addr, usize, ADDR0}
 
 pub fn main() -> i32 {
-    auto a = ADDR0:Addr
+    auto a = ADDR0
     if a != ADDR0 {
         return 1
     }

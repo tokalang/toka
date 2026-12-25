@@ -106,7 +106,7 @@ impl SplitIterator {
              
              auto start = self.current_pos
              auto found# = false
-             auto i# = start:usize
+             auto i# = start
              
              auto *live_src = self.?source.unwrap()
              loop i < self.source_len {

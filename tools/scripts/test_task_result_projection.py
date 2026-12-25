@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PREFIX = '''import std/task::{block_on}
 fn second(first: str, value: str) -> async str <- value { return value }
 fn wait_value<T>(task: TaskHandle<T>) -> T <- task {
-    auto result = task.wait:T
+    auto result = task.wait
     return cede result
 }
 
@@ -119,7 +119,7 @@ fn receive<T>(task: TaskHandle<T>) -> T <- task
 where:
     T: morphology reference_only
 {
-    auto result = task.wait:T
+    auto result = task.wait
     return result
 }
 fn main() -> i32 {
@@ -136,7 +136,7 @@ fn receive<T>(task: TaskHandle<T>) -> T <- task
 where:
     T: morphology reference_only
 {
-    auto result = task.wait:T
+    auto result = task.wait
     return result
 }
 fn bad() -> &str {
@@ -353,7 +353,7 @@ def main():
                     _, separator, declarations = text.partition('\n\n')
                     assert separator, text
                     digest = 14695981039346656037
-                    for byte in ('// @language_epoch 0.20\n// @encap_epoch 0.19\n' + declarations).encode('utf-8'):
+                    for byte in ('// @local_body_policy checked-local-v2\n// @language_epoch 0.21\n// @encap_epoch 0.19\n' + declarations).encode('utf-8'):
                         digest = ((digest ^ byte) * 1099511628211) & ((1 << 64) - 1)
                     text, count = re.subn(
                         r'(?m)^// @meta replay_surface_hash: [0-9a-f]{16}$',

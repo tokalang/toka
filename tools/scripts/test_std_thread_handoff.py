@@ -65,7 +65,8 @@ def main():
             "borrowed_consuming_parameter_probe.tk": "E0473",
             "reject_consuming_copy_bound.tk": "E0606",
             "reject_consuming_copy_capture.tk": "E04581",
-            "consuming_thin_ascription_probe.tk": "E04606",
+            "consuming_thin_ascription_probe.tk": "E0497",
+            "consuming_thin_as_probe.tk": "E0450",
             "reject_consuming_thin_copy.tk": "E04661",
         }.items():
             for flag, suffix in (("-c", ".o"), ("--emit-llvm", ".ll")):

@@ -24,7 +24,7 @@ fn main() -> i32 {
         pass refQ // OK because refQ is clean
     } else {
         pass refQ
-    }:i32
+    }
 
     assert(val == 100, "val check")
     

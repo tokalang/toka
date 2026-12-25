@@ -17,7 +17,7 @@ fn main() -> i32 {
         auto opt = it#.next_ref()
         match opt {
             auto OptRefI32::Some(&ref_val) => {
-                auto val = ref_val:i32
+                auto val = ref_val
                 sum += val
             }
             auto OptRefI32::None => {

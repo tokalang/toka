@@ -76,7 +76,7 @@ impl Path {
         }
         
         auto last_dot# = idx as i64
-        auto i# = (idx + 1) as i64:i64
+        auto i# = (idx + 1) as i64
         loop i < self.inner.len() as i64 {
             if self.inner.byte_at(i as usize) == 46:char {
                 last_dot = i

@@ -232,7 +232,7 @@ def execute_suite(tokac: Path, work_root: Path):
 fn main() -> i32 {
     auto x# = 10:i32
     auto y = 20:i32
-    auto ?yp = *y : ?i32
+    auto ?yp = *y as ?i32
     return write_out(*x, ?yp)
 }
 """,
@@ -259,7 +259,7 @@ fn main() -> i32 {
 
 fn main() -> i32 {
     auto x = 42:i32
-    auto ?q = *x : ?i32
+    auto ?q = *x as ?i32
     auto box = RawBox(*p = *x, *?pq = *?q)
     return box.p
 }
@@ -374,8 +374,8 @@ fn main() -> i32 {
     auto b# = 20:i32
     auto sentinel = 77:i32
     auto *p# = *a
-    auto ?#qa = *a : ?i32
-    auto ?qb = *b : ?i32
+    auto ?#qa = *a as ?i32
+    auto ?qb = *b as ?i32
     auto *?pq = *?qa
     auto **pp# = **p
     auto ***ppp# = ***pp
@@ -521,7 +521,7 @@ fn main() -> i32 {
     auto *p_copy = *p
     if *p_copy != *p { return 1 }
 
-    auto ?np = *p : ?i32
+    auto ?np = *p as ?i32
     if ?np == null { return 2 }
     guard ?np {
         auto *u1 = (?np).unwrap()
@@ -530,12 +530,12 @@ fn main() -> i32 {
         return 3
     }
 
-    auto ?q = *x : ?i32
+    auto ?q = *x as ?i32
     auto *?pq = *?q
     auto *?pq_copy = *?pq
     if *?pq_copy != *?pq { return 5 }
 
-    auto ??qq = *?pq : ??i32
+    auto ??qq = *?pq as ??i32
     if ??qq == null { return 6 }
     guard ??qq {
         auto *?u2 = (??qq).unwrap()
@@ -555,13 +555,13 @@ fn main() -> i32 {
             """fn main() -> i32 {
     auto x = 42:i32
     auto *p = *x
-    auto ?np = *p : ?i32
+    auto ?np = *p as ?i32
     auto *u1 = (?np).unwrap()
     if *u1 != *p { return 1 }
 
-    auto ?q = *x : ?i32
+    auto ?q = *x as ?i32
     auto *?pq = *?q
-    auto ??qq = *?pq : ??i32
+    auto ??qq = *?pq as ??i32
     auto *?u2 = (??qq).unwrap()
     if *?u2 != *?pq { return 2 }
 
@@ -583,12 +583,12 @@ fn main() -> i32 {
     *#p = *b
     if *p != *b { return 1 }
 
-    auto ?#np = *a : ?i32
+    auto ?#np = *a as ?i32
     ?#np = null
     if ?np != null { return 2 }
 
-    auto ?qa = *a : ?i32
-    auto ?qb = *b : ?i32
+    auto ?qa = *a as ?i32
+    auto ?qb = *b as ?i32
     auto *#?pq = *?qa
     *#?pq = *?qb
     if *?pq != *?qb { return 3 }
@@ -614,9 +614,9 @@ fn read_elem(arr: [*?i32; 2]) -> *?i32 {
 
 fn main() -> i32 {
     auto x = 42:i32
-    auto ?qx = *x : ?i32
+    auto ?qx = *x as ?i32
     auto tail = Node(?next = null, *?slot = *?qx)
-    auto ?tail_ptr = *tail : ?Node
+    auto ?tail_ptr = *tail as ?Node
     auto head# = Node(?next = null, *?slot = *?qx)
 
     head.?#next = ?tail_ptr
@@ -645,7 +645,7 @@ fn main() -> i32 {
     auto x = 42:i32
     auto *p = *x
     auto *p_ref = *x
-    auto ?qx = *x : ?i32
+    auto ?qx = *x as ?i32
     auto *?pq = *?qx
     auto *?pq_ref = *?qx
 
@@ -881,7 +881,7 @@ fn main() -> i32 {
             "g6_01_nonnull_outer_null_compare_e0483_neg.tk",
             """fn main() -> i32 {
     auto x = 42:i32
-    auto ?q = *x : ?i32
+    auto ?q = *x as ?i32
     auto *?pq = *?q
     if *?pq != null {
         return 0
@@ -899,7 +899,7 @@ fn main() -> i32 {
 
 fn main() -> i32 {
     auto b = Box(val = 42)
-    auto ?np = *b : ?Box
+    auto ?np = *b as ?Box
     unsafe {
         return np.val
     }
@@ -913,7 +913,7 @@ fn main() -> i32 {
             "g6_03_unnarrowed_nullable_bare_read_e0448_neg.tk",
             """fn main() -> i32 {
     auto x = 42:i32
-    auto ?np = *x : ?i32
+    auto ?np = *x as ?i32
     unsafe {
         if np != 42 { return 1 }
     }
@@ -1276,7 +1276,7 @@ pub fn unsafe_read_via_unsafe(*p: i32) -> i32 {
 fn main() -> i32 {
     auto x = 42:i32
     auto *p = *x
-    auto ?q = *x : ?i32
+    auto ?q = *x as ?i32
     auto *h = unsafe_passthrough(*p)
     auto carrier = RawCarrier(*p = *h, *?pq = *?q)
     auto *fh = carrier.*p
@@ -1326,7 +1326,7 @@ fn main() -> i32 {
 
 fn main() -> i32 {
     auto x = 42:i32
-    auto ?q = *x : ?i32
+    auto ?q = *x as ?i32
     auto carrier = RawCarrier(*p = *x, *?pq = *?q)
     return carrier.p
 }
@@ -1589,14 +1589,34 @@ fn main() -> i32 {
         )
     )
 
+    def rehash_021_tki(tki_text: str) -> str:
+        _, sep, decls = tki_text.partition("\n\n")
+        assert sep == "\n\n", "Expected metadata/declaration separator in .tki"
+        h = 14695981039346656037
+        hash_input = (
+            "// @local_body_policy checked-local-v2\n"
+            "// @language_epoch 0.21\n"
+            "// @encap_epoch 0.19\n"
+            + decls
+        )
+        for b in hash_input.encode("utf-8"):
+            h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        return re.sub(
+            r"// @meta replay_surface_hash: [0-9a-f]+",
+            f"// @meta replay_surface_hash: {h:016x}",
+            tki_text,
+            count=1,
+        )
+
     # TKI-4b-01: Current identity + unchecked generic body -> passes header check (zero E0901) and rejected by Sema replay with E0625
     tki4b1_dir = tki4_dir / "TKI4b_01_new_identity_generic_body_rejected_e0625"
     tki4b1_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(seed_dir / "legacy_leak.o", tki4b1_dir / "legacy_leak.o")
-    tki4b1_text = (
+    tki4b1_text = rehash_021_tki(
         v0200_legacy_leak_tki
-        .replace("// @meta compiler_version: 0.20.0-1", "// @meta compiler_version: 0.20.1-1")
-        .replace("// @meta local_body_policy: checked-local-v1", "// @meta local_body_policy: checked-local-v1-0201")
+        .replace("// @meta compiler_version: 0.20.0-1", "// @meta compiler_version: 0.21.0-1")
+        .replace("// @meta local_body_policy: checked-local-v1", "// @meta local_body_policy: checked-local-v2")
+        .replace("// @meta language_epoch: 0.20", "// @meta language_epoch: 0.21")
     )
     (tki4b1_dir / "legacy_leak.tki").write_text(tki4b1_text, encoding="utf-8", newline="\n")
 
@@ -1619,7 +1639,7 @@ fn main() -> i32 {
             False,
             "E0625",
             "E0901",
-            "Current 0.20.1 identity + unchecked generic body passes header check (no E0901) and rejected by Sema replay with E0625 even when caller is in unsafe",
+            "Current 0.21.0 identity + unchecked generic body passes header check (no E0901) and rejected by Sema replay with E0625 even when caller is in unsafe",
         )
     )
 
@@ -1627,13 +1647,13 @@ fn main() -> i32 {
     tki4b2_dir = tki4_dir / "TKI4b_02_new_identity_local_body_rejected_e0625"
     tki4b2_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(seed_dir / "legacy_leak.o", tki4b2_dir / "legacy_local.o")
-    v0200_legacy_local_tki = f"""// @meta compiler_version: 0.20.1-1
-// @meta local_body_policy: checked-local-v1-0201
+    v0200_legacy_local_tki = rehash_021_tki(f"""// @meta compiler_version: 0.21.0-1
+// @meta local_body_policy: checked-local-v2
 // @meta local_body_definitions: f/0,f/1
 // @meta format_version: 7
-// @meta language_epoch: 0.20
+// @meta language_epoch: 0.21
 // @meta encap_epoch: 0.19
-// @meta replay_surface_hash: 2edbf5311ad2dafb
+// @meta replay_surface_hash: 0000000000000000
 // @meta target_triple: {host_triple}
 // @meta source_hash: 20f77d2e9d376974
 // @meta source_path: legacy_local.tk
@@ -1655,7 +1675,7 @@ pub fn make_reader() -> fn(i32)->i32 {{
   }}:fn(i32)->i32
 }}
 
-"""
+""")
     (tki4b2_dir / "legacy_local.tki").write_text(v0200_legacy_local_tki, encoding="utf-8", newline="\n")
 
     tki_receipts.append(

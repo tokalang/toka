@@ -52,7 +52,7 @@ fn main() -> i32 {
 
     // Level 1: &T, *T, nul *T
     auto &b = &pt
-    auto *#rp = *#pt:*Point
+    auto *#rp = *#pt
     auto ?#nrp = null as ?Point
 
     // Level 2: &^T, &~T via borrow

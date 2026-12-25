@@ -3237,6 +3237,113 @@ bool Sema::checkModule(Module &M) {
     }
     checkImpl(M.Impls[i].get());
   }
+
+  if (!M.IsInterface) {
+    for (auto &G : M.Globals) {
+      auto *v = dynamic_cast<VariableDecl *>(G.get());
+      if (!v || !v->Init || v->Init->ResolvedType)
+        continue;
+      std::shared_ptr<toka::Type> declaredGlobalType;
+      std::shared_ptr<toka::Type> expectedGlobalType;
+      if (v->DeclaredTypeSyntax) {
+        declaredGlobalType = resolveType(
+            Sema::synthesizePhysicalTypeObject(*v, false), false);
+        expectedGlobalType = resolveType(
+            Sema::synthesizePhysicalTypeObject(*v, false), true);
+      } else if (dynamic_cast<NumberExpr *>(v->Init.get()) &&
+                 !v->TypeName.empty()) {
+        expectedGlobalType = resolveType(
+            toka::Type::fromString(synthesizePhysicalType(*v)), true);
+      }
+      const int errorsBeforeInit = DiagnosticEngine::ErrorCount;
+      auto initType = expectedGlobalType
+                          ? checkExpr(v->Init.get(), expectedGlobalType)
+                          : checkExpr(v->Init.get());
+      const bool initFailed =
+          DiagnosticEngine::ErrorCount > errorsBeforeInit;
+      if (initType && !initType->isUnknown()) {
+        v->ResolvedType = initType;
+        if (!initFailed && !dynamic_cast<UnsetExpr *>(v->Init.get()) &&
+            v->DeclaredTypeSyntax && declaredGlobalType &&
+            !declaredGlobalType->isUnknown()) {
+          if (declaredGlobalType->isRawPointer() &&
+              !declaredGlobalType->IsNullable && initType->isNullType()) {
+            error(v, DiagID::ERR_NONZERO_RAW_NULL_FLOW,
+                  declaredGlobalType->toString());
+          } else if (!isTypeCompatible(declaredGlobalType, initType)) {
+            error(v, DiagID::ERR_TYPE_MISMATCH, declaredGlobalType->toString(),
+                  initType->toString());
+          }
+        }
+        auto resolvedInit = resolveType(initType, false);
+        if (resolvedInit && resolvedInit->isUnit()) {
+          v->TypeName = "()";
+          auto symbol = CurrentScope->Symbols.find(v->Name);
+          if (symbol != CurrentScope->Symbols.end())
+            symbol->second.TypeObj = resolvedInit;
+        } else if (resolvedInit && resolvedInit->isShape() &&
+                   resolvedInit->getSoulName().rfind("__Toka_Anon_Rec_", 0) == 0) {
+          v->TypeName = resolvedInit->getSoulName();
+          auto symbol = CurrentScope->Symbols.find(v->Name);
+          if (symbol != CurrentScope->Symbols.end())
+            symbol->second.TypeObj = resolvedInit;
+        }
+      }
+    }
+
+    for (auto &S : M.Shapes) {
+      if (!S || !S->GenericParams.empty())
+        continue;
+      for (auto &member : S->Members) {
+        if (!member.DefaultValue || member.DefaultValue->ResolvedType ||
+            !member.ResolvedType || member.ResolvedType->isUnknown())
+          continue;
+        auto clonedAst = member.DefaultValue->clone();
+        auto *clonedExpr = static_cast<Expr *>(clonedAst.get());
+        auto defType = checkExpr(clonedExpr, member.ResolvedType);
+        member.DefaultValue->ResolvedType =
+            defType ? defType : member.ResolvedType;
+      }
+    }
+    for (auto &Fn : M.Functions) {
+      if (!Fn || !Fn->GenericParams.empty())
+        continue;
+      for (auto &Arg : Fn->Args) {
+        if (!Arg.DefaultValue || Arg.DefaultValue->ResolvedType ||
+            !Arg.ResolvedType || Arg.ResolvedType->isUnknown())
+          continue;
+        auto clonedAst = Arg.DefaultValue->clone();
+        auto *clonedExpr = static_cast<Expr *>(clonedAst.get());
+        auto defType = checkExpr(clonedExpr, Arg.ResolvedType);
+        Arg.DefaultValue->ResolvedType = defType ? defType : Arg.ResolvedType;
+      }
+    }
+    for (auto &Impl : M.Impls) {
+      if (!Impl || !Impl->GenericParams.empty())
+        continue;
+      std::string baseName = Impl->TypeName;
+      size_t lt = baseName.find('<');
+      if (lt != std::string::npos)
+        baseName = baseName.substr(0, lt);
+      if (ShapeDecl *implShape = findVisibleShapeDecl(baseName, Impl->Loc);
+          implShape && !implShape->GenericParams.empty())
+        continue;
+      for (auto &Method : Impl->Methods) {
+        if (!Method || !Method->GenericParams.empty())
+          continue;
+        for (auto &Arg : Method->Args) {
+          if (!Arg.DefaultValue || Arg.DefaultValue->ResolvedType ||
+              !Arg.ResolvedType || Arg.ResolvedType->isUnknown())
+            continue;
+          auto clonedAst = Arg.DefaultValue->clone();
+          auto *clonedExpr = static_cast<Expr *>(clonedAst.get());
+          auto defType = checkExpr(clonedExpr, Arg.ResolvedType);
+          Arg.DefaultValue->ResolvedType = defType ? defType : Arg.ResolvedType;
+        }
+      }
+    }
+  }
+
   recordSlice5InterfaceFacts(M);
   // ...
 

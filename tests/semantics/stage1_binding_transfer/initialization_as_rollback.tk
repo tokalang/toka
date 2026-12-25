@@ -1,0 +1,11 @@
+shape Token(pub id: i32)
+impl Token@Encap {
+
+    fn drop(self#) {}
+}
+fn forward(cede token: Token) -> Token { return cede token }
+fn main() -> i32 {
+    auto source = Token(id = 1)
+    auto invalid = forward(cede source) as bool
+    return source.id
+}

@@ -1,9 +1,12 @@
-// EXPECT_TKI: auto ascribed = value:T
+// EXPECT_TKI: auto ascribed = 0:usize
 // EXPECT_TKI: auto converted = value as T
 
 pub fn ascribe<T>(value: T) -> T {
-    auto ascribed = value:T
-    return ascribed
+    auto ascribed = 0:usize
+    if ascribed == 0:usize {
+        return value
+    }
+    return value
 }
 
 pub fn convert<T>(value: T) -> T {

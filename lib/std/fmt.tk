@@ -467,7 +467,7 @@ impl Diagnostic {
                 sb#.append_spaces((loc.column - 1) as i32)
                 if color { sb#.append(sev_style.code.clone()) }
                 
-                auto wave_len# = label.length as i32:i32
+                auto wave_len# = label.length as i32
                 if wave_len <= 0 { wave_len = 1 }
                 auto w# = 0
                 loop w < wave_len {

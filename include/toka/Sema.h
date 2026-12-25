@@ -1629,6 +1629,7 @@ private:
   checkUnaryExpr(UnaryExpr *Unary); // New Object API
   std::shared_ptr<toka::Type>
   checkBinaryExpr(BinaryExpr *Bin); // New Object API
+  std::shared_ptr<toka::Type> checkCastExpr(CastExpr *Cast);
   std::set<uint64_t> collectConditionalTodoDependencies(const Expr *expr);
   bool validateIntegerLiteralRange(
       ASTNode *site, NumberExpr *literal,
@@ -1696,6 +1697,10 @@ private:
   bool checkVisibility(ASTNode *Node, ShapeDecl *SD);
   bool isTypeCompatible(std::shared_ptr<toka::Type> Target,
                         std::shared_ptr<toka::Type> Source);
+  bool preservesIndirectionWriteMonotonicity(
+      const std::shared_ptr<toka::Type> &Target,
+      const std::shared_ptr<toka::Type> &Source,
+      bool behindIndirection = false);
   AccessCapability getAccessCapability(Expr *E, bool declarationOnly = false);
   AccessIntent getAccessIntent(Expr *E);
   static bool hasExplicitCallArgumentWriteSigil(const Expr *E);

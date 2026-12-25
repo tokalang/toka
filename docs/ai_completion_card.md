@@ -105,12 +105,12 @@ alias OptRefI32 = Option<&i32>
 
 auto total# = 0:i32
 auto iter# = values.iter()
-auto done# = false:bool
+auto done# = false
 loop !done {
     auto item = iter#.next_ref()
     match item {
         auto OptRefI32::Some(&value) => {
-            auto copied = value:i32
+            auto copied = value
             total += copied
         }
         auto OptRefI32::None => { done = true }
@@ -118,15 +118,16 @@ loop !done {
 }
 ```
 
-Use `auto OptRefI32::Some(&value)`, not `auto &value`. Copy a borrowed scalar
-with `value:i32` before accumulating or storing it.
+Use `auto OptRefI32::Some(&value)`, not `auto &value`. Copy a borrowed `@Copy`
+scalar by plain binding (`auto copied = value`) or use it directly
+(`total += value`) before accumulating or storing it — never write `value:i32`.
 
 When only the element place is needed, prefer the exact alias form; it avoids
 materializing an additional borrow carrier:
 
 ```toka
 for alias &value in refs {
-    auto copied = value:i32
+    auto copied = value
     total += copied
 }
 ```
@@ -247,10 +248,27 @@ auto label = string::from_int(text.len() as i32)
 return write_string_atomic(path.clone(), label.as_str())
 ```
 
+## Literal type specification (`:`), inference, and `as` conversions
+
+Expression `:` is reserved strictly for literals and untyped placeholders or
+aggregates (`0:usize`, `0.0:f32`, `-1:i32`, `null:?T`, `uninit:T`,
+`[0; 16]:[u32; 16]`, `(x = 1):(x: i32)`, `{ x => x + 1 }:fn(i32) -> i32`).
+Variables, hatted handles, member projections, calls, and already-typed
+expressions rely on type inference — never write `: T` on them (`E0497`).
+Use `as` for all explicit conversions (`a as i64`, `*a as ?i32`, `addr as *T`).
+
+```toka
+auto idx = 0:usize
+auto *p = *a            // inferred; do NOT write *a:*i32 or *a:i32
+auto ?q = *a            // or *a as ?i32; do NOT write *a:?i32
+auto wide = count as i64
+```
+
 ## Fast diagnostic repairs
 
 | Compiler symptom | First check |
 | --- | --- |
+| Colon type specification only permitted on literals (`E0497`) | Remove `:T` on variables, hatted handles, calls, and typed expressions to use inference, or replace `:T` with `as T` when a conversion is intended |
 | Mutable payload capability needed | Declare `auto name# = ...`; use `name#.method()` for a mutating method |
 | Cannot assign to immutable | Declare the binding or parameter with `#`; write through the bare name |
 | `#` illegal in an everyday expression | Remove it from assignment, return, and arithmetic; for call arguments, use `#` only when the parameter requires mutable payload access |

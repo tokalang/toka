@@ -69,8 +69,10 @@ def main():
             "reject_nested_rollback.tk": "ResultTypeArgumentMismatch",
             "reject_temporary_cede.tk": "CedeRequiresNamedSource",
             "reject_unit.tk": "UnitResultABIUnqualified",
-            "reject_mode_ascription.tk": "ActualInvokeModeMismatch",
-            "reject_result_ascription.tk": "ActualInvokeSignatureMismatch",
+            "reject_mode_ascription.tk": "E0497",
+            "reject_result_ascription.tk": "E0497",
+            "reject_mode_as.tk": "MissingCedeForNamedSource",
+            "reject_result_as.tk": "MissingCedeForNamedSource",
         }.items():
             normal = run(source, "--check-only")
             shadow = run(source, "--check-only", "--non-call-transfer-shadow=json")

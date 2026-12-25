@@ -5,7 +5,7 @@ fn main() -> i32 {
         auto &view# = unsafe (info.&value)
         view = 8
     }
-    auto &view = (info.&value : &i32)
+    auto &view = info.&value
     assert(view == 8, "transparent wrappers retain the selected path")
     return 0
 }

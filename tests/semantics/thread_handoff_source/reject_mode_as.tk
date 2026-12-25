@@ -1,0 +1,14 @@
+import core/intrinsics/thread_handoff_probe::{__toka_thread_probe_run}
+shape Token(pub value: i32)
+impl Token@Encap {
+
+    fn drop(self#) {}
+}
+impl Token@Send {}
+fn main() -> i32 {
+    auto captured = Token(value = 7)
+    auto callback = { [cede captured] => captured.value }:dyn fn() -> i32
+    auto rejected = __toka_thread_probe_run<i32, cede dyn fn() -> i32>(
+        (cede callback) as cede dyn fn() -> i32)
+    return callback()
+}

@@ -957,11 +957,10 @@ void TKIExporter::exportFunction(const FunctionDecl &decl, bool forceKeepBody) {
         indent();
     }
 
-    bool hasGenerics = !decl.GenericParams.empty();
+    (void)forceKeepBody;
     if (decl.Body &&
-        (hasGenerics || forceKeepBody ||
-         (m_RetainOutcomeBodies && decl.ResolvedOutcomeTransition) ||
-         m_LocalBodies.count(&decl))) {
+        (m_LocalBodies.count(&decl) ||
+         (m_RetainOutcomeBodies && decl.ResolvedOutcomeTransition))) {
         m_OS << " ";
         exportBlock(m_LocalBodies.count(&decl) && decl.InterfaceSourceBody
                         ? *decl.InterfaceSourceBody : *decl.Body);

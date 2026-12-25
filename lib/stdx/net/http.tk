@@ -656,7 +656,7 @@ pub fn string_slice(s: string, start: usize, len: usize) -> string {
     auto end# = start + len
     if end > s.len() { end = s.len() }
     auto res# = string::from("")
-    auto i# = start:usize
+    auto i# = start
     auto bytes = s.as_str().as_bytes()
     loop i < end {
         res#.push_byte_raw(bytes.at(i).unwrap() as u8)
@@ -1750,7 +1750,7 @@ impl HttpClient {
         auto body_start = h_len + delim_len
         auto surplus_buf# = Vec<u8>::new()
         if total_buf_len > body_start {
-            auto s_idx# = body_start:usize
+            auto s_idx# = body_start
             loop s_idx < total_buf_len {
                 auto sb = raw_header_buf#.get(s_idx)
                 surplus_buf#.push(sb)

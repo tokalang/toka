@@ -180,7 +180,7 @@ impl Cookie {
         if equals == segment_end { return Result<Cookie, string>::Err(string::from("Set-Cookie is missing name=value")) }
         auto name# = string::from("")
         auto value# = string::from("")
-        auto index# = segment_start:usize
+        auto index# = segment_start
         loop index < equals { name#.push_byte_raw(input.byte_at(index) as u8); index = index + 1:usize }
         index = equals + 1:usize
         loop index < segment_end { value#.push_byte_raw(input.byte_at(index) as u8); index = index + 1:usize }

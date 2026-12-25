@@ -153,7 +153,7 @@ impl<K, V> HashMap<K, V> {
         // Optimization: capacity is power of 2, use mask
         auto idx# = (key.hash() as usize) & (capacity - 1)
         auto start_idx = idx
-        auto found_slot# = capacity:usize
+        auto found_slot# = capacity
         auto is_new# = false
         
         loop true {

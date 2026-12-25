@@ -8,7 +8,7 @@ impl Token@Send {}
 fn main() -> i32 {
     auto token = Token(value = 1)
     auto owned = { [cede token] => token.value }
-    auto view = owned:fn() -> i32
+    auto view = owned
     auto spawned = thread_spawn<i32>(cede owned)
     auto value = view()
     return value

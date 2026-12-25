@@ -27,6 +27,7 @@ set(toka_frontend_sources
     Sema/Sema_Expr_Member.cpp
     Sema/Sema_Expr_Unary.cpp
     Sema/Sema_Expr_Binary.cpp
+    Sema/Sema_Expr_Cast.cpp
     Sema/Sema_Expr_Call.cpp
     Sema/Sema_Expr_Init.cpp
     Sema/Sema_Expr_Closure.cpp

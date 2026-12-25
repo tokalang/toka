@@ -4,12 +4,12 @@ fn select(cond: bool) -> i32 {
         pass answer
     } else {
         pass 0
-    }:i32
+    }
     auto dead = if true {
         pass 0
     } else {
         pass answer
-    }:i32
+    }
     return live + dead
 }
 

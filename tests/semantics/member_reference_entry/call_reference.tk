@@ -6,7 +6,7 @@ fn main() -> i32 {
     assert(read<i32>(info.&value) == 0, "member reference argument")
     replace<i32>(info.&#value, 8)
     assert(info.value == 8, "member exclusive loan releases after call")
-    replace<i32>((unsafe (info.&#value) : &i32#), 9)
+    replace<i32>(unsafe (info.&#value), 9)
     assert(info.value == 9, "equal-view wrappers preserve the acquired loan")
     return 0
 }

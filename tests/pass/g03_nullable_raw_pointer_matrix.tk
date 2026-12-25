@@ -12,7 +12,7 @@ fn main() -> i32 {
 
     auto val# = 100
     // 2. Pointing to valid address
-    ?p = (*#val:*i32) as ?i32
+    ?p = *#val as ?i32
     assert(?p != null, "p should be non-null after assignment")
 
     unsafe {

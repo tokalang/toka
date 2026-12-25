@@ -25,7 +25,7 @@ fn main() -> i32 {
     
     // This should work (weak alias)
     auto d = 30:MyInt
-    auto e = d:i32
+    auto e = d
     
     println("Newtype tests passed")
     return 0

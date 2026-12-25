@@ -229,6 +229,50 @@ GenericValueContractPtr Sema::queryGenericValueContract(Expr *expression) {
   }
   if (auto *cede = dynamic_cast<CedeExpr *>(expression)) return queryGenericValueContract(cede->Value.get());
   if (auto *unsafe = dynamic_cast<UnsafeExpr *>(expression)) return queryGenericValueContract(unsafe->Expression.get());
+  if (auto *start = dynamic_cast<StartExpr *>(expression)) return queryGenericValueContract(start->Expression.get());
+  auto extractTaskHandleInnerContract = [&](Expr *handleExpr)
+      -> std::pair<TypeSyntaxPtr, std::set<std::string>> {
+    auto contract = queryGenericValueContract(handleExpr);
+    if (!contract || contract->isWholeValue()) return {nullptr, {}};
+    auto type = contract->Type;
+    while (type && type->NodeKind == TypeSyntax::Kind::Morphology) type = type->Subject;
+    if (!type || type->NodeKind != TypeSyntax::Kind::GenericApplication ||
+        !type->Subject || type->Arguments.size() != 1 ||
+        type->Arguments[0].ArgumentKind != TypeArgumentSyntax::Kind::Type)
+      return {nullptr, {}};
+    auto objType = handleExpr->ResolvedType;
+    auto shape = std::dynamic_pointer_cast<ShapeType>(
+        objType ? objType->getSoulType() : nullptr);
+    auto *instance = shape ? shape->Decl : nullptr;
+    auto *definition = instance && instance->InstantiationTemplate
+                           ? instance->InstantiationTemplate
+                           : instance;
+    bool isTrustedTaskHandle = false;
+    if (definition && definition->Name == "TaskHandle") {
+      auto owner = DeclarationLexicalScopes.find(definition);
+      auto *modScope =
+          owner == DeclarationLexicalScopes.end() ? nullptr : owner->second;
+      isTrustedTaskHandle = isTrustedStdTaskModule(modScope) &&
+                            modScope->ShadowLogicalModulePath == "core/task";
+    }
+    if (!isTrustedTaskHandle) return {nullptr, {}};
+    return {type->Arguments[0].Type, contract->Parameters};
+  };
+  if (auto *waitEx = dynamic_cast<WaitExpr *>(expression)) {
+    auto extracted = extractTaskHandleInnerContract(waitEx->Expression.get());
+    return extracted.first ? makeGenericValueContract(extracted.first, extracted.second) : nullptr;
+  }
+  if (auto *awaitEx = dynamic_cast<AwaitExpr *>(expression)) {
+    auto extracted = extractTaskHandleInnerContract(awaitEx->Expression.get());
+    if (!extracted.first) return nullptr;
+    auto inner = extracted.first;
+    if (awaitEx->CatchesCancellation) {
+      inner = TypeSyntax::generic(
+          TypeSyntax::named("Option", awaitEx->Loc, awaitEx->Loc),
+          {TypeArgumentSyntax::type(inner)}, awaitEx->Loc, awaitEx->Loc);
+    }
+    return makeGenericValueContract(inner, extracted.second);
+  }
   if (auto *unary = dynamic_cast<UnaryExpr *>(expression);
       unary && unary->Op == TokenType::Ampersand && unary->ResolvedType &&
       unary->ResolvedType->isReference()) {
@@ -291,7 +335,18 @@ GenericValueContractPtr Sema::queryGenericValueContract(Expr *expression) {
     resultType.TypeSyntax = declaration->GenericReturnContract->Type;
     resultType.Type = resultType.TypeSyntax->toCanonicalString();
     resultType.Loc = declaration->Loc;
-    return projectGenericMemberContract(receiver, shape->Decl, resultType);
+    auto projected =
+        projectGenericMemberContract(receiver, shape->Decl, resultType);
+    if (!projected) return nullptr;
+    if (declaration->Effect == EffectKind::Async) {
+      auto wrapped = std::make_shared<GenericValueContract>();
+      wrapped->Type = TypeSyntax::generic(
+          TypeSyntax::named("TaskHandle", method->Loc, method->Loc),
+          {TypeArgumentSyntax::type(projected->Type)}, method->Loc, method->Loc);
+      wrapped->Parameters = projected->Parameters;
+      return wrapped;
+    }
+    return projected;
   }
   if (auto *call = dynamic_cast<CallExpr *>(expression)) {
     if (call->ResolvedShape && !call->GenericArgSyntax.empty()) {
@@ -375,7 +430,18 @@ GenericValueContractPtr Sema::queryGenericValueContract(Expr *expression) {
     }
     auto resultType = declaration->GenericReturnContract
         ? declaration->GenericReturnContract->Type : declaration->ReturnTypeSyntax;
-    return makeGenericValueContract(resultType->substitute(substitutions), parameters);
+    auto substituted = resultType->substitute(substitutions);
+    if (declaration->Effect == EffectKind::Async) {
+      auto innerContract = makeGenericValueContract(substituted, parameters);
+      if (!innerContract) return nullptr;
+      auto wrapped = std::make_shared<GenericValueContract>();
+      wrapped->Type = TypeSyntax::generic(
+          TypeSyntax::named("TaskHandle", call->Loc, call->Loc),
+          {TypeArgumentSyntax::type(innerContract->Type)}, call->Loc, call->Loc);
+      wrapped->Parameters = innerContract->Parameters;
+      return wrapped;
+    }
+    return makeGenericValueContract(substituted, parameters);
   }
   return nullptr;
 }

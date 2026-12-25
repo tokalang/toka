@@ -31,7 +31,7 @@ fn modify(arg: i32) {
 fn main() {
     // 1. Type mismatch in assignment (Implicit conversion disabled)
     auto a = 10:i64
-    auto b = a:i32// Error: i64 to i32
+    auto b = a as i32// Error: i64 to i32
 
     // 2. Type mismatch in function call
     takes_i32(a) // Error: expected i32, got i64

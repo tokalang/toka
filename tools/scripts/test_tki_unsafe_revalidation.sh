@@ -29,7 +29,7 @@ write_metadata() {
     {
         echo "// @meta compiler_version: any"
         echo "// @meta format_version: 7"
-        echo "// @meta language_epoch: 0.20"
+        echo "// @meta language_epoch: 0.21"
         echo "// @meta encap_epoch: 0.19"
         echo "// @meta target_triple: any"
         echo "// @meta source_hash: any"
@@ -49,7 +49,7 @@ import sys
 path = Path(sys.argv[1])
 header, body = path.read_text().split("\n\n", 1)
 digest = 14695981039346656037
-for byte in ("// @language_epoch 0.20\n// @encap_epoch 0.19\n" + body).encode():
+for byte in ("// @local_body_policy checked-local-v2\n// @language_epoch 0.21\n// @encap_epoch 0.19\n" + body).encode():
     digest = ((digest ^ byte) * 1099511628211) & ((1 << 64) - 1)
 assert "// @meta format_version: 7" in header
 updated_header = header.replace("// @meta format_version: 7",

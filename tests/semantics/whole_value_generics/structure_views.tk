@@ -20,7 +20,7 @@ fn pack<T>(cede value:T) -> Slot<T> {
 fn main() -> i32 {
   {
     auto ^owner = new Resource(value=19)
-    auto slot = pack<^Resource>(cede ^owner):Slot<^Resource>
+    auto slot = pack<^Resource>(cede ^owner)
     if slot.value.value != 19 { return 1 }
     {
         auto &^view = inside<^Resource>(slot)

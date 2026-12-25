@@ -95,9 +95,8 @@ std::unique_ptr<Expr> ASTEvaluator::foldExpression(std::unique_ptr<Expr> E, Scop
       }
     }
   } else if (auto *Cast = dynamic_cast<CastExpr *>(E.get())) {
-    // An ascription preserves the source expression's value semantics.  Fold
-    // inside it so compile-time rewrites such as `field.get(x): T` retain the
-    // same behavior as their un-ascribed form.
+    // Fold inside CastExpr while preserving its pre-fold SourceOperandIsAscribable
+    // classification established at source construction / clone time.
     Cast->Expression =
         foldExpression(std::move(Cast->Expression), CurrentScope, SemaInstance);
   } else if (auto *Cede = dynamic_cast<CedeExpr *>(E.get())) {

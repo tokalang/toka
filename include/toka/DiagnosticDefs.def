@@ -127,6 +127,7 @@ DIAG(ERR_MIXED_HANDLE_RAW,        Error,   "E0492", "Illegal mixing of managed h
 DIAG(ERR_ALIAS_ROOT_HANDLE_MORPHOLOGY, Error,   "E0493", "Alias target '{}' cannot begin with root handle morphology '{}'; root hats must remain visible on the binding at each use site")
 DIAG(ERR_PARSER_TYPE_SIDE_PARAM_MORPHOLOGY, Error,   "E0494", "Parameter type '{}' cannot begin with root handle morphology '{}'; place the root morphology on the parameter binding instead (did you mean '{}'?)")
 DIAG(ERR_PARSER_TYPE_SIDE_WRITE_MARKER, Error,   "E0496", "Type '{}' places a binding permission on the type; use the binding name/hat, or an unnamed handle/reference capability type (did you mean '{}'?)")
+DIAG(ERR_COLON_ASCRIPTION_ON_TYPED_EXPR, Error, "E0497", "Colon type specification ':' is only permitted on literals (such as '0:usize', '0.0:f32', 'null:?T', 'uninit:T'); variable or expression already has a known type — omit ':{}' to rely on type inference, or use 'as {}' for an explicit conversion")
 
 // --- Sema: Memory Safety ---
 DIAG(ERR_UNSAFE_ALLOC_CTX,        Error,   "E0501", "Operation 'alloc' is only allowed in unsafe context")
@@ -324,7 +325,7 @@ DIAG(ERR_PARSER_IMPL_TRAIT_FOR_REMOVED, Error,   "E01257", "Trait implementation
 DIAG(ERR_PARSER_WHERE_IMPL_REMOVED, Error,   "E01258", "Where constraints use ':'; 'T impl @Trait' is removed")
 DIAG(ERR_PARSER_EXPECTED_TYPE_ANNOTATION, Error,   "E01259", "Expected a type annotation")
 DIAG(ERR_PARSER_EXTERN_RETURN_DEPENDENCY_UNSUPPORTED, Error,   "E01260", "Extern declarations cannot declare return dependencies")
-DIAG(ERR_PARSER_AUTO_BINDING_TYPE_ANNOTATION, Error,   "E01266", "'auto' binding '{}' cannot have a declaration-side type annotation; ascribe its initializer instead")
+DIAG(ERR_PARSER_AUTO_BINDING_TYPE_ANNOTATION, Error,   "E01266", "'auto' binding '{}' cannot have a declaration-side type annotation; omit the type for inference, use 'lit:T' on literals, or 'expr as T' for conversions")
 DIAG(ERR_PARSER_UNKNOWN_MORPHOLOGY_CONSTRAINT, Error,   "E01267", "Unknown morphology constraint '{}'; expected soul_only, borrow_extendable, raw_extendable, reference_only, or non_reference")
 DIAG(ERR_LEXER_GENERIC_QUOTE_REMOVED, Error, "E01268", "Generic whole-value quote syntax is removed; use the ordinary type or binding name")
 DIAG(ERR_PARSER_AUTO_BINDING_REQUIRES_INITIALIZER, Error,   "E01262", "'auto' binding '{}' requires an initializer")

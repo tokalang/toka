@@ -938,13 +938,14 @@ public:
   RawAddressSourcePtr AddressSource;
   std::shared_ptr<UnsafeRawConstructionPlan> RawConstruction;
   bool RequiresRawConstruction = false;
+  bool SourceOperandIsAscribable = false;
   std::unique_ptr<Expr> Expression;
   std::string TargetType;
   TypeSyntaxPtr TargetTypeSyntax;
   CastKind Kind = CastKind::Implicit;
   CastExpr(std::unique_ptr<Expr> expr, const std::string &type,
-           CastKind kind = CastKind::Implicit)
-      : Expression(std::move(expr)), TargetType(type), Kind(kind) {}
+           CastKind kind = CastKind::Implicit);
+  static bool classifySourceAscribableOperand(const Expr *E);
   std::string toString() const override {
     const char *form = Kind == CastKind::Ascription ? ":" : "as";
     return "Cast(" + Expression->toString() + " " + form + " " +
@@ -954,6 +955,7 @@ public:
     auto n = std::make_unique<CastExpr>(cloneNode(Expression), TargetType, Kind);
     n->TargetTypeSyntax = TargetTypeSyntax;
     n->RequiresRawConstruction = RequiresRawConstruction;
+    n->SourceOperandIsAscribable = SourceOperandIsAscribable;
     n->Loc = Loc;
     n->ResolvedType = ResolvedType;
     return n;
@@ -3075,5 +3077,48 @@ public:
 
   std::string toString() const override { return "Module"; }
 };
+
+inline bool CastExpr::classifySourceAscribableOperand(const Expr *E) {
+  if (!E)
+    return false;
+  if (dynamic_cast<const NumberExpr *>(E) ||
+      dynamic_cast<const FloatExpr *>(E) ||
+      dynamic_cast<const CharLiteralExpr *>(E) ||
+      dynamic_cast<const BoolExpr *>(E) ||
+      dynamic_cast<const StringExpr *>(E) ||
+      dynamic_cast<const ViewStringExpr *>(E) ||
+      dynamic_cast<const NullExpr *>(E) ||
+      dynamic_cast<const UnsetExpr *>(E) ||
+      dynamic_cast<const TodoExpr *>(E) ||
+      dynamic_cast<const ArrayExpr *>(E) ||
+      dynamic_cast<const RepeatedArrayExpr *>(E) ||
+      dynamic_cast<const AnonymousRecordExpr *>(E) ||
+      dynamic_cast<const ClosureExpr *>(E)) {
+    return true;
+  }
+  if (const auto *un = dynamic_cast<const UnaryExpr *>(E)) {
+    if (un->Op == TokenType::Minus &&
+        (dynamic_cast<const NumberExpr *>(un->RHS.get()) ||
+         dynamic_cast<const FloatExpr *>(un->RHS.get()))) {
+      return true;
+    }
+    if (un->Op == TokenType::Tilde &&
+        !un->HasNull && !un->IsRebindable && !un->IsValueMutable &&
+        !un->IsValueNullable && !un->IsRebindBlocked && !un->IsValueBlocked &&
+        dynamic_cast<const NumberExpr *>(un->RHS.get())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+inline CastExpr::CastExpr(std::unique_ptr<Expr> expr, const std::string &type,
+                          CastKind kind)
+    : Expression(std::move(expr)), TargetType(type), Kind(kind) {
+  SourceOperandIsAscribable =
+      (Kind == CastKind::Ascription)
+          ? classifySourceAscribableOperand(Expression.get())
+          : false;
+}
 
 } // namespace toka

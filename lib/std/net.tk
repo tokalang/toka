@@ -230,7 +230,7 @@ impl UdpSocket {
                 return Result<usize, string>::Err(string::from("Socket closed"))
             }
             auto ip_num = addr.ip.to_u32()
-            auto n = sysnet::net_sendto_impl(self.fd, *buf, len, ip_num as usize, addr.port as i32):i64
+            auto n = sysnet::net_sendto_impl(self.fd, *buf, len, ip_num as usize, addr.port as i32)
             if n < 0:i64 {
                 return Result<usize, string>::Err(string::from("send_to failed"))
             }
@@ -245,7 +245,7 @@ impl UdpSocket {
             }
             auto out_host# = 0:usize
             auto out_port# = 0:i32
-            auto n = sysnet::net_recvfrom_impl(self.fd, *buf, len, out_host#, out_port#):i64
+            auto n = sysnet::net_recvfrom_impl(self.fd, *buf, len, out_host#, out_port#)
             if n < 0:i64 {
                 return Result<UdpRecvInfo, string>::Err(string::from("recv_from failed"))
             }
@@ -434,7 +434,7 @@ impl TcpStream {
             if self.closed {
                 return Result<usize, string>::Err(string::from("Stream closed"))
             }
-            auto n = sysnet::net_read_impl(my_fd, *buf, len):i64
+            auto n = sysnet::net_read_impl(my_fd, *buf, len)
             if n < 0 {
                 return Result<usize, string>::Err(string::from("Read error"))
             }
@@ -468,7 +468,7 @@ impl TcpStream {
             if self.closed {
                 return Result<usize, string>::Err(string::from("Stream closed"))
             }
-            auto n = sysnet::net_write_impl(my_fd, *buf, len):i64
+            auto n = sysnet::net_write_impl(my_fd, *buf, len)
             if n < 0 {
                 return Result<usize, string>::Err(string::from("Write error"))
             }
@@ -1382,7 +1382,7 @@ pub fn net_async_read_fd(fd: i32, *buf: u8, len: usize) -> async Result<usize, s
 
             auto done# = false
             loop !done {
-                auto n = sysnet::net_read_impl(fd, *buf, len):i64
+                auto n = sysnet::net_read_impl(fd, *buf, len)
                 if n >= 0:i64 {
                     ret = Result<usize, string>::Ok(n as usize)
                     done = true
@@ -1427,7 +1427,7 @@ pub fn net_async_read_timeout_fd(fd: i32, *buf: u8, len: usize, timeout_ms: i32)
 
             auto done# = false
             loop !done {
-                auto n = sysnet::net_read_impl(fd, *buf, len):i64
+                auto n = sysnet::net_read_impl(fd, *buf, len)
                 if n >= 0:i64 {
                     sleep_async(0:i64).await
                     ret = Result<usize, string>::Ok(n as usize)
@@ -1524,7 +1524,7 @@ pub fn net_async_read_context_fd(fd: i32, *buf: u8, len: usize, canceler: Cancel
 
             auto done# = false
             loop !done {
-                auto n = sysnet::net_read_impl(fd, *buf, len):i64
+                auto n = sysnet::net_read_impl(fd, *buf, len)
                 if n >= 0:i64 {
                     sleep_async(0:i64).await
                     ret = Result<usize, string>::Ok(n as usize)
@@ -1704,7 +1704,7 @@ pub fn net_async_write_fd(fd: i32, *buf: u8, len: usize) -> async Result<usize, 
 
             auto done# = false
             loop !done {
-                auto n = sysnet::net_write_impl(fd, *buf, len):i64
+                auto n = sysnet::net_write_impl(fd, *buf, len)
                 if n >= 0:i64 {
                     ret = Result<usize, string>::Ok(n as usize)
                     done = true
@@ -1748,7 +1748,7 @@ pub fn net_async_write_timeout_fd(fd: i32, *buf: u8, len: usize, timeout_ms: i32
 
             auto done# = false
             loop !done {
-                auto n = sysnet::net_write_impl(fd, *buf, len):i64
+                auto n = sysnet::net_write_impl(fd, *buf, len)
                 if n >= 0:i64 {
                     ret = Result<usize, string>::Ok(n as usize)
                     done = true

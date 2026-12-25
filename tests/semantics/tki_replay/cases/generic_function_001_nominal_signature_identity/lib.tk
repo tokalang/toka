@@ -8,13 +8,13 @@ pub shape Box<T>(
 
 impl<T> Box<T> {
     pub fn echo(value: T) -> T {
-        auto local_value = value : T
+        auto local_value = value
         return local_value
     }
 }
 
 pub fn identity<T>(value: T) -> T {
-    auto local_value = value : T
+    auto local_value = value
     return local_value
 }
 

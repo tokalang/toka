@@ -8,7 +8,7 @@ pub shape IntSlot(pub value: i32)
 impl IntSlot@Slot<i32> {
     per type Value = i32
     pub fn get(self) -> Value {
-        auto tmp = self.value:Value
+        auto tmp = self.value
         return tmp
     }
 }

@@ -256,7 +256,7 @@ fn main() -> i32 {{ return 0 }}
         None)
     for wrapping, expression in (
         ('unsafe', f'unsafe ({handed})'),
-        ('ascription', f'(unsafe ({handed})):{hat}View')):
+        ('ascription', f'(unsafe ({handed})) as {hat}View')):
         for control in ('escape', 'live', 'assignment_escape', 'assignment_live'):
             original, error = CASES[route + '_' + control]
             assert original.count(f'= {handed}\n') == 1, (route, control)

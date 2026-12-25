@@ -12,14 +12,14 @@ pub fn main() -> i32 {
         for auto field in reflect<User>().fields {
             // we have field.name and field.type_name
             if (field.name == "name") {
-                auto val = field.get(u):str
+                auto val = field.get(u)
                 println("name = {}", val.raw_ptr())
             } else if (field.name == "id") {
-                auto val = field.get(u):i32
+                auto val = field.get(u)
                 println("id = {}", val)
                 
                 field.set(u, 99)
-                auto check_val = field.get(u):i32
+                auto check_val = field.get(u)
                 println("check id = {}", check_val)
             }
         }

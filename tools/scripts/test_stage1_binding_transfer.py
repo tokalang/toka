@@ -29,7 +29,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="toka-binding-gate-") as temp:
         for source, expected in {
-                "initialization_rollback.tk": "E04606",
+                "initialization_rollback.tk": "E0497",
+                "initialization_as_rollback.tk": "E0450",
                 "assignment_rollback.tk": "E04572",
                 "overlap.tk": "E04615",
                 "no_source.tk": "E04661",

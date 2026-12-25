@@ -33,7 +33,7 @@ impl ValueLease {
         auto result = (match self {
             auto ValueLease::Cached(&lease, index) => { pass lease.value_at(index) }
             auto ValueLease::Owned(&value) => { pass value.as_str() }
-        }): str
+        })
         return result
     }
 }

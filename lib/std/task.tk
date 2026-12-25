@@ -488,7 +488,7 @@ pub fn sleep(ms: i32) {
 // Event loop, blocks until the specified main coroutine enters the done state
 pub fn block_on<T>(handle: TaskHandle<T>) -> T <- handle {
     // .wait already starts and pumps the task before taking the result.
-    auto result = handle.wait:T
+    auto result = handle.wait
     return cede result
 }
 

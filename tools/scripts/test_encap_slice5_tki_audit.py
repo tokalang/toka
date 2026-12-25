@@ -76,7 +76,7 @@ def main() -> int:
         text = interface.read_text(encoding="utf-8")
         for expected in (
                 "// @meta format_version: 7",
-                "// @meta language_epoch: 0.20",
+                "// @meta language_epoch: 0.21",
                 "// @meta replay_surface_hash:",
                 "// @meta identity_schema_version: 2",
                 "// @meta place_yield_abi_schema: 1",

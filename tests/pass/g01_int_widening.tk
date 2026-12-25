@@ -13,12 +13,12 @@ fn main() -> i32 {
 
     // 2. Variable widening
     auto b = 42:u32
-    auto c = b:u64
+    auto c = b as u64
     expect_u64(c)
 
     // 3. Smaller to larger
     auto d = 42:u8
-    auto e = d:i32
+    auto e = d as i32
     if e == 42 {
         println("u8 to i32 widening passed")
     }

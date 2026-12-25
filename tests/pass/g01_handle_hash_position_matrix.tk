@@ -5,7 +5,7 @@ shape Cell(
 fn raw_identity_rebind() -> i32 {
     auto a# = 10
     auto b# = 20
-    auto *#p = *#a:*i32
+    auto *#p = *#a
 
     unsafe {
         if p != 10 {

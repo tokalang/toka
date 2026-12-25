@@ -120,7 +120,7 @@ def main():
                          'fn writable() -> Box<i32># { return Box(value=5) }\n'
                          'fn main() -> i32 {\n'
                          'auto first = Box(value=7)\n'
-                         'auto second = Box(value=9):Box<i32>\n'
+                         'auto second = Box<i32>(value=9)\n'
                          'auto third = writable()\n'
                          'return first.value + second.value + third.value - 21\n}\n')
         executable = Path(temp) / 'inferred-shapes'

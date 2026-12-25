@@ -3,7 +3,7 @@ fn select(tag: i32) -> i32 {
     auto chosen = match tag {
         0 => { pass answer }
         _ => { pass 0 }
-    }:i32
+    }
     return chosen
 }
 

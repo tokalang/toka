@@ -41,7 +41,7 @@ bool Sema::byteBufferSchema(SourceLocation location, const std::string &module) 
   static const std::map<std::string, std::string> schemas = {
       {"std/vec", "21ee1e4d2abdb6bbda8e970fd60a5a40fb3af65389fdf260a21878ce980d2ee3"},
       {"std/bytes", "9bba890ba7e0b6d82ca5a71fb38a0ba5181357906837e2a892dfac6491b58e23"},
-      {"std/net", "80663389d853f9291ef61b93f869cc43da9337debcd8944fd2433d3213428472"},
+      {"std/net", "2428246bcb5a6a3f7ebc18cdd442931a878fdff29447509314e917faeaf7062e"},
   };
   const auto expected = schemas.find(module);
   if (expected == schemas.end() || !DiagnosticEngine::SrcMgr || !location.isValid()) return false;

@@ -1,6 +1,6 @@
 fn main() -> i32 {
     auto answer = todo:i32
-    auto forwarded = answer:i32
-    auto forwarded_again = forwarded:i32
+    auto forwarded = answer
+    auto forwarded_again = forwarded
     return forwarded_again
 }

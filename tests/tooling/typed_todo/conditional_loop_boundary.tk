@@ -4,7 +4,7 @@ fn select() -> i32 {
     loop false {
         slot = answer
     }
-    auto observed = slot:i32
+    auto observed = slot
     return observed
 }
 
