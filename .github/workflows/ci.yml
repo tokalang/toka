@@ -202,6 +202,11 @@ jobs:
           set -euo pipefail
           ctest --test-dir build --output-on-failure -R "^toka_raw_pointer_unsafe_0201$"
 
+      - name: Run 0.21.0 colon ascription orthogonalization gate
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure -R "^toka_colon_ascription_0210$"
+
       - name: Run G2 framed transport directed gate
         run: |
           set -euo pipefail

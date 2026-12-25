@@ -3,7 +3,7 @@
   "version": 1,
   "modules": {
     "validate_sdk_basic.py": "bdf7cac2b303ffa725ff9e2c678a6f8eea40df22bb924941475f92ddec564910",
-    "release_platform_policy.py": "a38c103b53215aeb6830cbf9c6149209ee1c483e88ea929aae4ee2f47e13f752",
+    "release_platform_policy.py": "d504409f0c30cf5cd79f39057ee7d7d428fb7515915d907fa94220e22d37d212",
     "test_toka_add.py": "18b656a21aff901f497f4d4d0aac39dfe5dd25b02a75635761bf980d3709dbe0",
     "test_toka_add_installed.py": "3f250187b467d53d2fd055a9055b9cf944fdcc41c6a6f18ea8a94c9523d762c7",
     "test_toka_evidence_installed.py": "00a44f7ba7cbe1549eb13a48e8e830c3862adfffd56bf378e07fe83ad0e64258",
@@ -14,11 +14,12 @@
     "test_0_16_candidate.py": "263e0a01383d3c5912b6a38fcc74ab3e70a78d990bf5d0eb206b42b7f7fad818",
     "test_0_17_candidate.py": "5d277e7761bc089ece7425b52d9f96041464ee4b42214069512162143e351e0b",
     "test_0_18_candidate.py": "65483149aa65f86c2ebe7ba2809f5d9bcf2c1277476502d0ebe26af402f6d45e",
-    "test_018_stage1_verification.py": "e98ab91ed31ee5b054961122ac1b8eb9d6b03179b13b471e98914ae880ab80b0",
+    "test_018_stage1_verification.py": "0af90cc8776131e5bc21fbc580745eeef6fad00bbaaf5cc85d3ca7a0838fbc8f",
     "test_0_19_candidate.py": "fb7e2f007426be83235a79e13976aeea20a652a19dd2e0c0fe184d4f9315917a",
     "test_019_stage2_visibility_sema.py": "a42cfd7698aeba45cdbf4cbf6b236831028c1e8d6ff8321632b1f5738f348b19",
     "test_0_20_candidate.py": "536fb5db5ff1f6459c5877a6f9f8d656b2aeb1c5039c9d9ea5e25965d25a7c4a",
-    "test_compositional_convergence.py": "a9fa4b83c962ddf1198fbc83347a8125d1755f3fcaaaae2b313c99505d197808"
+    "test_compositional_convergence.py": "a9fa4b83c962ddf1198fbc83347a8125d1755f3fcaaaae2b313c99505d197808",
+    "test_0_21_candidate.py": "e6efadce94bd59d2e99b32665cb9ae802bfc5691444f7a118ed83f5a77a38367"
   },
   "fixtures_digest": "dd7315ca33ee61a8303b392c57834178da27dcccd52d4a5ad9d812dba56ebd90",
   "fixtures_digest_014": "e5615185f9ec1b297a34b4d07dca868ef7f2ef440736ad05cd3e7bfbe1f24df1",
@@ -27,5 +28,6 @@
   "fixtures_digest_017": "7c18eb0f463654ab8ed3d4c8d5fbf2e75bf3c0a5a18e6219dd5ef66663c3e19e",
   "fixtures_digest_018": "032770c61f93ee35e23346991c8dcf830e89964f3b3eb5e5b1ad91596cd34456",
   "fixtures_digest_019": "032770c61f93ee35e23346991c8dcf830e89964f3b3eb5e5b1ad91596cd34456",
-  "fixtures_digest_020": "8c0e110d94ce9cc905bbd6b6b3b717444cbeba3febff8e676629db304c6002b0"
+  "fixtures_digest_020": "8c0e110d94ce9cc905bbd6b6b3b717444cbeba3febff8e676629db304c6002b0",
+  "fixtures_digest_021": "ad2cc5c382fa2b9a8243422ed2dbfe2a4588ebf312b7ffdafd00cfb4a41f431c"
 }

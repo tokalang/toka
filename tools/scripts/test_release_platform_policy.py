@@ -1995,6 +1995,392 @@ def valid_candidate_020(revision, label, target):
     }
 
 
+def valid_candidate_021(revision, label, target):
+    ver = label.removeprefix('v')
+    ctrl_sha = policy.expected_021_script_sha256() or 'f'*64
+    p_tki_sha = hashlib.sha256(b'provider.tki-bytes-021').hexdigest()
+    p_obj_sha = hashlib.sha256(b'provider.o-bytes-021').hexdigest()
+
+    receipts = []
+
+    for tool in ('tokac', 'toka', 'tokafmt', 'tokalsp'):
+        stdout = f'{tool} {ver}\n'
+        receipts.append({
+            'name': f'version-{tool}',
+            'argv': [f'/sdk/bin/{tool}', '--version'],
+            'cmd': [f'/sdk/bin/{tool}', '--version'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': stdout,
+            'stderr': '',
+            'stdout_sha256': hashlib.sha256(stdout.encode('utf-8')).hexdigest(),
+            'stderr_sha256': hashlib.sha256(b'').hexdigest(),
+            'execution_ms': 10.0,
+            'elapsed_seconds': 0.01,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+
+    receipts.append({
+        'name': 'pos-tki-provider-compile',
+        'argv': ['/sdk/bin/tokac', '-c', '--emit-interface', '/sdk/work/colon_021_provider.tk', '-o', '/sdk/work/colon_021_provider.o'],
+        'cmd': ['/sdk/bin/tokac', '-c', '--emit-interface', '/sdk/work/colon_021_provider.tk', '-o', '/sdk/work/colon_021_provider.o'],
+        'cwd': '/sdk/work',
+        'exit_code': 0,
+        'stdout': '',
+        'stderr': '',
+        'stdout_sha256': hashlib.sha256(b'').hexdigest(),
+        'stderr_sha256': hashlib.sha256(b'').hexdigest(),
+        'execution_ms': 15.0,
+        'ok': True,
+        'result': 'pass',
+        'signal': None,
+        'termination': None,
+        'error': None,
+    })
+
+    def make_tki_neg(rname, stderr_msg):
+        cmd_rec = {
+            'name': rname,
+            'argv': ['/sdk/bin/tokac', '--check-only', '/sdk/work/consumer.tk'],
+            'cmd': ['/sdk/bin/tokac', '--check-only', '/sdk/work/consumer.tk'],
+            'cwd': '/sdk/work',
+            'exit_code': 1,
+            'stdout': '',
+            'stderr': stderr_msg,
+            'stdout_sha256': hashlib.sha256(b'').hexdigest(),
+            'stderr_sha256': hashlib.sha256(stderr_msg.encode('utf-8')).hexdigest(),
+            'execution_ms': 12.0,
+            'ok': True,
+            'result': 'pass',
+            'expected_code': 'E0901',
+            'artifact_absent': True,
+            'signal': None,
+            'termination': None,
+            'error': None,
+        }
+        receipts.append(cmd_rec)
+        return cmd_rec
+
+    missing_iface_cmd = make_tki_neg('neg-tki-missing-iface', 'error[E0901]: missing interface\n')
+    corrupt_iface_cmd = make_tki_neg('neg-tki-corrupt-iface', 'error[E0901]: corrupt interface\n')
+    format6_iface_cmd = make_tki_neg(
+        'neg-tki-format6-iface',
+        'error[E0901]: Incompatible or stale interface file: colon_021_provider.tki (Interface format version mismatch (expected 7, got 6))\n',
+    )
+    lang020_iface_cmd = make_tki_neg(
+        'neg-tki-lang020-iface',
+        'error[E0901]: Incompatible or stale interface file: colon_021_provider.tki (Interface language_epoch mismatch (expected 0.21, got 0.20))\n',
+    )
+    legacy_hash_iface_cmd = make_tki_neg(
+        'neg-tki-legacy-hash-iface',
+        'error[E0901]: Incompatible or stale interface file: colon_021_provider.tki (Missing executable interface policy)\n',
+    )
+    unregistered_body_iface_cmd = make_tki_neg(
+        'neg-tki-unregistered-body-iface',
+        'error[E0901]: Incompatible or stale interface file: colon_021_provider.tki (Unregistered local body definition)\n',
+    )
+
+    for cid, exp_code in policy.NEG_021_CASES:
+        err_msg = f'error[{exp_code}]: negative test rejection\n'
+        err_sha = hashlib.sha256(err_msg.encode('utf-8')).hexdigest()
+        empty_sha = hashlib.sha256(b'').hexdigest()
+        receipts.append({
+            'name': f'neg-{cid}-check-only',
+            'argv': ['/sdk/bin/tokac', '--check-only', f'/sdk/work/{cid}.tk'],
+            'cmd': ['/sdk/bin/tokac', '--check-only', f'/sdk/work/{cid}.tk'],
+            'cwd': '/sdk/work',
+            'exit_code': 1,
+            'stdout': '',
+            'stderr': err_msg,
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': err_sha,
+            'execution_ms': 10.0,
+            'ok': True,
+            'result': 'pass',
+            'expected_code': exp_code,
+            'artifact_absent': True,
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+        receipts.append({
+            'name': f'neg-{cid}-compile-obj',
+            'argv': ['/sdk/bin/tokac', '-c', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.o'],
+            'cmd': ['/sdk/bin/tokac', '-c', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.o'],
+            'cwd': '/sdk/work',
+            'exit_code': 1,
+            'stdout': '',
+            'stderr': err_msg,
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': err_sha,
+            'execution_ms': 10.0,
+            'ok': True,
+            'result': 'pass',
+            'expected_code': exp_code,
+            'artifact_absent': True,
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+        receipts.append({
+            'name': f'neg-{cid}-emit-llvm',
+            'argv': ['/sdk/bin/tokac', '--emit-llvm', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.ll'],
+            'cmd': ['/sdk/bin/tokac', '--emit-llvm', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.ll'],
+            'cwd': '/sdk/work',
+            'exit_code': 1,
+            'stdout': '',
+            'stderr': err_msg,
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': err_sha,
+            'execution_ms': 10.0,
+            'ok': True,
+            'result': 'pass',
+            'expected_code': exp_code,
+            'artifact_absent': True,
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+
+    for cid in policy.POS_021_CASES:
+        empty_sha = hashlib.sha256(b'').hexdigest()
+        receipts.append({
+            'name': f'pos-{cid}-check-only',
+            'argv': ['/sdk/bin/tokac', '--check-only', f'/sdk/work/{cid}.tk'],
+            'cmd': ['/sdk/bin/tokac', '--check-only', f'/sdk/work/{cid}.tk'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': '',
+            'stderr': '',
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': empty_sha,
+            'execution_ms': 20.0,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+        receipts.append({
+            'name': f'pos-{cid}-emit-llvm',
+            'argv': ['/sdk/bin/tokac', '--emit-llvm', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.ll'],
+            'cmd': ['/sdk/bin/tokac', '--emit-llvm', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.ll'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': '',
+            'stderr': '',
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': empty_sha,
+            'execution_ms': 20.0,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+        receipts.append({
+            'name': f'pos-{cid}-compile-obj',
+            'argv': ['/sdk/bin/tokac', '-c', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.o'],
+            'cmd': ['/sdk/bin/tokac', '-c', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}.o'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': '',
+            'stderr': '',
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': empty_sha,
+            'execution_ms': 20.0,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+        receipts.append({
+            'name': f'pos-{cid}-binary-build',
+            'argv': ['/sdk/bin/tokac', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}'],
+            'cmd': ['/sdk/bin/tokac', f'/sdk/work/{cid}.tk', '-o', f'/sdk/work/{cid}'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': '',
+            'stderr': '',
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': empty_sha,
+            'execution_ms': 25.0,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+        receipts.append({
+            'name': f'pos-{cid}-native-execution',
+            'argv': [f'/sdk/work/{cid}'],
+            'cmd': [f'/sdk/work/{cid}'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': '',
+            'stderr': '',
+            'stdout_sha256': empty_sha,
+            'stderr_sha256': empty_sha,
+            'execution_ms': 15.0,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+
+    fmt_stdout = 'pub fn format_probe(a: i32) -> i32 {\n    auto b = 10:usize\n    return a + (b as i32)\n}\n'
+    fmt_sha = hashlib.sha256(fmt_stdout.encode('utf-8')).hexdigest()
+    for pname in ('pos-tokafmt-pass1', 'pos-tokafmt-pass2'):
+        receipts.append({
+            'name': pname,
+            'argv': ['/sdk/bin/tokafmt', '/sdk/work/fmt_021_probe.tk'],
+            'cmd': ['/sdk/bin/tokafmt', '/sdk/work/fmt_021_probe.tk'],
+            'cwd': '/sdk/work',
+            'exit_code': 0,
+            'stdout': fmt_stdout,
+            'stderr': '',
+            'stdout_sha256': fmt_sha,
+            'stderr_sha256': hashlib.sha256(b'').hexdigest(),
+            'execution_ms': 10.0,
+            'ok': True,
+            'result': 'pass',
+            'signal': None,
+            'termination': None,
+            'error': None,
+        })
+
+    vis_stdout = 'All 41 Stage 2/4.1 verification checks PASSED.\n'
+    receipts.append({
+        'name': 'pos-019-visibility-matrix',
+        'argv': [sys.executable, '/sdk/test_019_stage2_visibility_sema.py', '--build-dir', '/sdk'],
+        'cmd': [sys.executable, '/sdk/test_019_stage2_visibility_sema.py', '--build-dir', '/sdk'],
+        'cwd': '/sdk/work',
+        'exit_code': 0,
+        'stdout': vis_stdout,
+        'stderr': '',
+        'stdout_sha256': hashlib.sha256(vis_stdout.encode('utf-8')).hexdigest(),
+        'stderr_sha256': hashlib.sha256(b'').hexdigest(),
+        'execution_ms': 50.0,
+        'ok': True,
+        'result': 'pass',
+        'signal': None,
+        'termination': None,
+        'error': None,
+    })
+
+    conv_stdout = '60/60 convergence passed\n'
+    receipts.append({
+        'name': 'pos-compositional-convergence',
+        'argv': [sys.executable, '/sdk/test_compositional_convergence.py', '--build-dir', '/sdk'],
+        'cmd': [sys.executable, '/sdk/test_compositional_convergence.py', '--build-dir', '/sdk'],
+        'cwd': '/sdk/work',
+        'exit_code': 0,
+        'stdout': conv_stdout,
+        'stderr': '',
+        'stdout_sha256': hashlib.sha256(conv_stdout.encode('utf-8')).hexdigest(),
+        'stderr_sha256': hashlib.sha256(b'').hexdigest(),
+        'execution_ms': 50.0,
+        'ok': True,
+        'result': 'pass',
+        'signal': None,
+        'termination': None,
+        'error': None,
+    })
+
+    return {
+        'schema': 'toka.0.21-candidate-controls',
+        'version': 1,
+        'result': 'pass',
+        'candidate_revision': revision,
+        'version_label': label,
+        'target': target,
+        'build_testing': False,
+        'default_language_epoch': '0.21',
+        'default_encap_epoch': '0.19',
+        'interface_format_version': 7,
+        'local_body_policy': 'checked-local-v2',
+        'groups': ['G-021-colon-ascription-orthogonalization'],
+        'fixtures_digest': policy.EXPECTED_021_FIXTURES_DIGEST,
+        'control_script_name': 'test_0_21_candidate.py',
+        'control_script_sha256': ctrl_sha,
+        'four_tool_versions': {
+            'tokac': f'tokac {ver}',
+            'toka': f'toka {ver}',
+            'tokafmt': f'tokafmt {ver}',
+            'tokalsp': f'tokalsp {ver}',
+        },
+        'SDK_root': '/sdk',
+        'source_hidden_tki': {
+            'provider_format_version': 7,
+            'provider_language_epoch': '0.21',
+            'provider_encap_epoch': '0.19',
+            'local_body_policy': 'checked-local-v2',
+            'provider_tki_sha256': p_tki_sha,
+            'provider_object_sha256': p_obj_sha,
+            'consumed_tki_sha256': p_tki_sha,
+            'consumed_object_sha256': p_obj_sha,
+            'missing_interface_rejected': True,
+            'corrupt_interface_rejected': True,
+            'format6_interface_rejected': True,
+            'lang020_interface_rejected': True,
+            'legacy_hash_interface_rejected': True,
+            'unregistered_body_rejected': True,
+            'consumer_result': 'pass',
+            'provider_source_present': False,
+            'missing_interface_command': missing_iface_cmd,
+            'corrupt_interface_command': corrupt_iface_cmd,
+            'format6_interface_command': format6_iface_cmd,
+            'lang020_interface_command': lang020_iface_cmd,
+            'legacy_hash_interface_command': legacy_hash_iface_cmd,
+            'unregistered_body_command': unregistered_body_iface_cmd,
+        },
+        'negative_controls': {
+            'total': 12,
+            'passed': 12,
+            'modes': ['--check-only', '-c', '--emit-llvm'],
+        },
+        'positive_controls': {
+            'total': 3,
+            'passed': 3,
+            'native_rc0': True,
+        },
+        'tokafmt_idempotence': {
+            'passes': 2,
+            'idempotent': True,
+            'sha256': fmt_sha,
+        },
+        'visibility_matrix': {
+            'total': 41,
+            'passed': 41,
+        },
+        'compositional_convergence': {
+            'total': 60,
+            'passed': 60,
+        },
+        'counts': {
+            'total_receipts': len(receipts),
+            'passed': len(receipts),
+            'failed': 0,
+            'groups': {
+                'version': 4,
+                'source_hidden_tki': 7,
+                'negative_controls': 36,
+                'positive_controls': 15,
+                'tokafmt_idempotence': 2,
+                'visibility_matrix': 1,
+                'compositional_convergence': 1,
+            },
+        },
+        'receipts': receipts,
+    }
+
+
 def fixture(root,intel=False):
     targets=policy.CORE+(policy.OPTIONAL,) if intel else policy.CORE
     archives=root/'qualified';archives.mkdir(exist_ok=True);assets=root/'assets';assets.mkdir(exist_ok=True);zips=root/'zips';zips.mkdir(exist_ok=True);metadata=[];hashes={}
@@ -2034,6 +2420,9 @@ def fixture(root,intel=False):
     if TAG.startswith('v0.20.'):
         for row in summary['reports']:
             row['candidate_020']=valid_candidate_020(SHA,TAG,row['target'])
+    if TAG.startswith('v0.21.'):
+        for row in summary['reports']:
+            row['candidate_021']=valid_candidate_021(SHA,TAG,row['target'])
     replay_receipts=[{'target':target,'result':'pass','archive_sha256':hashes['toka-%s-%s.tar.gz'%(TAG,target)],'candidate_revision':SHA,'version_label':TAG,'policy_id':policy.policy_id(TAG),'asset_source':'candidate_run','qualification_run_id':11,'qualification_run_attempt':1} for target in targets]
     if TAG.startswith('v0.13.') and TAG != 'v0.13.0':
         for r in replay_receipts:
@@ -2059,6 +2448,9 @@ def fixture(root,intel=False):
     if TAG.startswith('v0.20.'):
         for r in replay_receipts:
             r['candidate_020']=valid_candidate_020(SHA,TAG,r['target'])
+    if TAG.startswith('v0.21.'):
+        for r in replay_receipts:
+            r['candidate_021']=valid_candidate_021(SHA,TAG,r['target'])
     documents={'summary':summary,'run':{'id':11,'run_attempt':1,'status':'completed','conclusion':'success','head_sha':SHA,'path':'.github/workflows/release.yml','event':'workflow_dispatch','repository':{'full_name':'tokalang/toka'},'head_repository':{'full_name':'tokalang/toka'}},
                'draft':{'tagName':TAG,'isDraft':True,'isPrerelease':False,'assets':[{'name':name} for name in [*hashes,'SHA256SUMS']]},'artifacts':{'artifacts':metadata},
                'optional_run':{'id':21,'run_attempt':2,'head_sha':SHA,'status':'completed','conclusion':'success','event':'workflow_dispatch','path':'.github/workflows/optional_macos_x64.yml'},
