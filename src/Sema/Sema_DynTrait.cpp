@@ -1,0 +1,620 @@
+// Copyright (c) 2025 YiZhonghua<zhyi@dpai.com>. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+#include "toka/Sema.h"
+#include "toka/SemanticEvidence.h"
+#include "toka/SourceManager.h"
+#include <algorithm>
+#include <cctype>
+
+namespace toka {
+
+static bool typeMentionsSelf(const std::string &typeName) {
+  const std::string &type = typeName;
+  size_t pos = 0;
+  while ((pos = type.find("Self", pos)) != std::string::npos) {
+    bool startOk = pos == 0 ||
+                   (!std::isalnum(static_cast<unsigned char>(type[pos - 1])) &&
+                    type[pos - 1] != '_');
+    size_t end = pos + 4;
+    bool endOk =
+        end >= type.size() ||
+        (!std::isalnum(static_cast<unsigned char>(type[end])) &&
+         type[end] != '_');
+    if (startOk && endOk)
+      return true;
+    pos = end;
+  }
+  return false;
+}
+
+bool Sema::validateDynTraitObjectSafety(const std::string &traitName,
+                                        SourceLocation loc) {
+  const std::string family = getTraitFamilyName(traitName);
+  if (family == "Encap" || family == "Copy") {
+    DiagnosticEngine::report(
+        loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE, family, family,
+        "compiler-known policy and Copy markers have no dynamic method dictionary");
+    HasError = true;
+    return false;
+  }
+
+  TraitDecl *trait = findVisibleTraitDecl(traitName, loc);
+  if (!trait)
+    return true;
+
+  auto fail = [&](const std::string &reason) {
+    SourceLocation reportLoc = loc.isValid() ? loc : trait->Loc;
+    DiagnosticEngine::report(reportLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
+                             trait->Name, trait->Name, reason);
+    HasError = true;
+    return false;
+  };
+
+  if (!trait->GenericParams.empty())
+    return fail("generic traits are not yet object-safe");
+  if (!trait->AssociatedTypes.empty())
+    return fail("missing binding for '" + trait->AssociatedTypes.front().Name + "'");
+
+  for (const auto &method : trait->Methods) {
+    if (method->Effect == EffectKind::Async)
+      return fail("async trait methods are not object-safe; dynamic dispatch is not supported");
+    if (!method->GenericParams.empty())
+      return fail("method '" + method->Name + "' is generic");
+    if (typeMentionsSelf(method->ReturnType))
+      return fail("method '" + method->Name +
+                  "' mentions Self in its return type");
+    for (const auto &arg : method->Args) {
+      if (arg.Name == "self")
+        continue;
+      if (typeMentionsSelf(arg.Type))
+        return fail("method '" + method->Name +
+                    "' mentions Self outside the receiver");
+    }
+  }
+
+  return true;
+}
+
+bool Sema::validateDynTraitObjectSafetyInType(const std::string &typeName,
+                                              SourceLocation loc) {
+  return validateDynTraitObjectSafetyInType(toka::Type::fromString(typeName),
+                                            loc);
+}
+
+bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
+                                              SourceLocation loc) {
+  if (!type)
+    return true;
+
+  bool ok = true;
+  if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
+    // Applications have their own formation check, including dormant bodies.
+    return !dyn->Trait.Bindings.empty() ||
+           validateDynTraitObjectSafety(dyn->Trait.Name, loc);
+  }
+
+  if (type->isPointer()) {
+    ok = validateDynTraitObjectSafetyInType(type->getPointeeType(), loc) && ok;
+  }
+
+  if (auto arr = std::dynamic_pointer_cast<toka::ArrayType>(type)) {
+    ok = validateDynTraitObjectSafetyInType(arr->ElementType, loc) && ok;
+  }
+
+  if (auto fn = std::dynamic_pointer_cast<toka::FunctionType>(type)) {
+    for (const auto &param : fn->ParamTypes) {
+      ok = validateDynTraitObjectSafetyInType(param, loc) && ok;
+    }
+    ok = validateDynTraitObjectSafetyInType(fn->ReturnType, loc) && ok;
+  }
+
+  if (auto dynFn = std::dynamic_pointer_cast<toka::DynFnType>(type)) {
+    for (const auto &param : dynFn->ParamTypes) {
+      ok = validateDynTraitObjectSafetyInType(param, loc) && ok;
+    }
+    ok = validateDynTraitObjectSafetyInType(dynFn->ReturnType, loc) && ok;
+  }
+
+  if (auto shape = std::dynamic_pointer_cast<toka::ShapeType>(type)) {
+    for (const auto &arg : shape->GenericArgs) {
+      ok = validateDynTraitObjectSafetyInType(arg, loc) && ok;
+    }
+  }
+
+  return ok;
+}
+
+void Sema::checkDynTraitApplications(Module &M) {
+  // Until call and ABI validation is available, no application may reach
+  // lowering. Include aliases, externs and uninstantiated generic bodies.
+  for (const auto &syntax : M.DynTraitApplications) {
+    auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
+    auto resolved = resolveDynTraitType(type, true);
+    if (resolved) {
+      // Check RHS leaves at their use sites, never the serialized assignment.
+      auto checkName = [&](auto &&self, const TypeSyntaxPtr &node) -> void {
+        if (!node)
+          return;
+        if (node->NodeKind == TypeSyntax::Kind::Named &&
+            Type::fromSyntax(node)->isShape() && node->Text != "Self") {
+          if (!syntax->Trait->TypeParameters.count(node->Text) &&
+              !isTypeNameVisible(node->Text, node->Begin))
+            DiagnosticEngine::report(node->Begin, static_cast<int>(node->Text.size()),
+                                     DiagID::ERR_UNDEFINED_TYPE, node->Text);
+        }
+        self(self, node->Subject);
+        self(self, node->Result);
+        for (const auto &arg : node->Arguments)
+          self(self, arg.Type);
+        for (const auto &element : node->Elements)
+          self(self, element);
+        for (const auto &field : node->Fields)
+          self(self, field.Type);
+      };
+      for (const auto &item : syntax->Trait->Bindings)
+        checkName(checkName, item.Value);
+      DiagnosticEngine::report(
+          syntax->Trait->NameLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
+          syntax->Trait->Name, syntax->Trait->Name,
+          "dynamic dispatch with associated type bindings is not yet supported");
+    }
+    HasError = true;
+  }
+}
+
+// The read-only return transfer planner and normal coercion must agree.
+// Only use an already resolved declaration and an existing implementation.
+bool Sema::hasOrdinaryDynImpl(const DynTraitType &target,
+                              const std::shared_ptr<Type> &source) const {
+  const auto &ref = target.Trait;
+  if (!ref.Declaration || !ref.Bindings.empty())
+    return false;
+  auto inner = source;
+  while (inner && inner->isPointer())
+    inner = inner->getPointeeType();
+  return inner && (inner->isShape() || inner->typeKind == Type::Primitive) &&
+         ImplMap.count(inner->getSoulName() + "@" + ref.Declaration->Name);
+}
+
+// Type formation only. A complete schema does not authorize dispatch.
+std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
+    const std::shared_ptr<DynTraitType> &type, bool diagnose) {
+  const auto &ref = type->Trait;
+  const auto *decl = ref.Declaration ? ref.Declaration
+                                    : findVisibleTraitDecl(ref.Name, ref.NameLoc);
+  if (!decl) {
+    if (diagnose)
+      DiagnosticEngine::report(ref.NameLoc, DiagID::ERR_UNDEFINED_TYPE, ref.Name);
+    return nullptr;
+  }
+  auto reject = [&](SourceLocation loc, const std::string &reason) {
+    if (diagnose)
+      DiagnosticEngine::report(loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
+                               ref.Name, ref.Name, reason);
+    return nullptr;
+  };
+  if (!decl->GenericParams.empty())
+    return reject(ref.NameLoc, "generic traits are not object-safe");
+
+  using Binding = DynTraitType::Reference::Binding;
+  std::map<std::string, const Binding *> byName;
+  for (const auto &item : decl->AssociatedTypes)
+    byName.emplace(item.Name, nullptr);
+  for (const auto &binding : ref.Bindings) {
+    if (binding.Name.empty())
+      return reject(binding.TypeBegin, "expected a named associated type binding");
+    auto slot = byName.find(binding.Name);
+    if (slot == byName.end())
+      return reject(binding.NameBegin, "unknown associated type '" + binding.Name + "'");
+    if (slot->second) {
+      reject(binding.NameBegin, "duplicate binding for '" + binding.Name + "'");
+      if (diagnose)
+        DiagnosticEngine::report(slot->second->NameBegin, DiagID::NOTE_GENERIC,
+                                 "first binding is here");
+      return nullptr;
+    }
+    if (auto *name = dynamic_cast<ShapeType *>(binding.Value.get());
+        name && name->Name == "_")
+      return reject(binding.TypeBegin, "expected an explicit associated type");
+    slot->second = &binding;
+  }
+
+  auto result = std::make_shared<DynTraitType>(*type);
+  auto &resolved = result->Trait;
+  resolved.Declaration = decl;
+  resolved.Bindings.clear();
+  for (const auto &item : decl->AssociatedTypes) {
+    auto *binding = byName.at(item.Name);
+    if (!binding)
+      return reject(ref.NameLoc, "missing binding for '" + item.Name + "'");
+    if (item.IsPer)
+      return reject(binding->NameBegin, "per type is not supported on dyn traits");
+    resolved.Bindings.push_back(*binding);
+    // Bind the type tree in its lexical module, without instantiating an
+    // implementation or reducing a nominal type to its layout.
+    const auto *scope = getLexicalModule(binding->TypeBegin);
+    auto syntax = binding->Value->toSyntax(binding->TypeBegin, binding->TypeEnd);
+    auto bound = bindGenericSourceTypeSyntax(
+        syntax, ref.TypeParameters, scope ? scope->SourceModule : CurrentModule,
+        true);
+    if (!bound)
+      return reject(binding->TypeBegin, "cyclic associated type binding");
+    resolved.Bindings.back().Value = Type::fromSyntax(bound);
+  }
+  return result;
+}
+
+bool Sema::methodArgumentCompatible(const std::shared_ptr<Type> &formal,
+                                    const std::shared_ptr<Type> &actual) {
+  if (!isTypeCompatible(formal, actual))
+    return false;
+  auto expected = std::dynamic_pointer_cast<PrimitiveType>(resolveType(formal));
+  auto supplied = std::dynamic_pointer_cast<PrimitiveType>(resolveType(actual));
+  // PrimitiveType's legacy loose fallback must not admit an unsafe
+  // signed-to-unsigned method argument (e.g. i32 to Document.find's usize).
+  return !(expected && supplied && expected->isInteger() &&
+           !expected->isSignedInteger() && supplied->isSignedInteger());
+}
+
+bool Sema::isStage1ConcreteMethodParameter(const FunctionDecl::Arg &arg) {
+  return arg.Stage0DeclarationProvenanceComplete &&
+         !arg.Stage0GenericValueRole && !arg.Stage0MorphicGenericRole;
+}
+
+std::shared_ptr<Type> Sema::checkDynTraitCall(
+    MethodCallExpr *Met, const std::string &ObjType,
+    CallArgumentRollbackGuard &methodCallRollback,
+    const std::shared_ptr<Type> &stage0PreMutationReceiverType,
+    const std::optional<ExplicitCedePreparedFacts> &stage0PreMutationReceiverFacts,
+    const std::optional<Stage0CallSnapshot> &stage0PreMutationCallSnapshot) {
+  // Check for Dynamic Trait Object
+  if (ObjType.size() >= 4 && ObjType.substr(0, 3) == "dyn") {
+    std::string traitName = "";
+    if (ObjType.rfind("dyn @", 0) == 0)
+      traitName = ObjType.substr(5);
+    else if (ObjType.rfind("dyn@", 0) == 0)
+      traitName = ObjType.substr(4);
+
+    TraitDecl *TD = traitName.empty()
+                        ? nullptr
+                        : findVisibleTraitDecl(traitName, Met->Loc);
+    if (TD) {
+      if (!validateDynTraitObjectSafety(traitName, Met->Loc))
+        return toka::Type::fromString("unknown");
+      for (auto &M : TD->Methods) {
+        if (M->Name == Met->Method) {
+          const bool hasStage1CedeParameter =
+              m_EnableStage1ExplicitCallerCede &&
+              std::any_of(M->Args.begin() +
+                              std::min<size_t>(1, M->Args.size()),
+                          M->Args.end(), [&](const FunctionDecl::Arg &arg) {
+                            return arg.IsCeded &&
+                                   isStage1ConcreteMethodParameter(arg);
+                          });
+          if (hasStage1CedeParameter)
+            methodCallRollback.arm();
+          if (!Met->IsCompilerInternal &&
+              !isDeclAccessible(M.get(), M->Vis, Met->Loc)) {
+            error(Met, DiagID::ERR_METHOD_PRIVATE, Met->Method,
+                  "trait " + traitName, getModuleName(CurrentModule));
+          }
+          if (m_EnableSignatureDrivenCallCede) {
+            const size_t expectedArgs = M->Args.empty() ? 0 : M->Args.size() - 1;
+            if (Met->Args.size() != expectedArgs && !M->IsVariadic)
+              error(Met,
+                    DiagID::ERR_SEMA_METHOD_EXPECTS_AT_LEAST_ARGUMENTS_GOT,
+                    Met->Method, std::to_string(expectedArgs),
+                    std::to_string(Met->Args.size()));
+            bool dynamicFormalsEligible = expectedArgs > 0;
+            for (size_t index = 1; index < M->Args.size(); ++index) {
+              const auto &formal = M->Args[index];
+              if (formal.DefaultValue || formal.IsInit ||
+                  formal.IsRebindable || formal.IsValueMutable) {
+                dynamicFormalsEligible = false;
+                break;
+              }
+            }
+            const bool signatureDynamicSlice =
+                Met->Args.size() == expectedArgs &&
+                !M->IsVariadic &&
+                (M->Effect == EffectKind::None ||
+                 M->Effect == EffectKind::Async) &&
+                !M->ResolvedOutcomeTransition && M->LifeDependencies.empty() &&
+                M->MemberDependencies.empty() && dynamicFormalsEligible &&
+                !m_IsPrecomputingCaptures && m_D3SpeculativeCallDepth == 0;
+            struct PendingDynamicCede {
+              size_t Index = 0;
+              std::shared_ptr<Type> ArgumentType;
+              std::shared_ptr<Type> FormalType;
+              bool RequireExplicitNamedSource = false;
+            };
+            std::vector<PendingDynamicCede> pendingDynamicCedes;
+            std::vector<bool> plannedDynamicCede(Met->Args.size(), false);
+            std::vector<std::pair<AccessPath, size_t>> dynamicArgumentPaths;
+            const size_t dynamicDiagnosticStart =
+                DiagnosticEngine::records().size();
+            std::vector<bool> dynamicFormals(Met->Args.size(), false);
+            std::vector<std::string> dynamicNames(Met->Args.size());
+            for (size_t index = 0; index < Met->Args.size() &&
+                                   index + 1 < M->Args.size();
+                 ++index) {
+              dynamicFormals[index] = M->Args[index + 1].IsCeded;
+              dynamicNames[index] = M->Args[index + 1].Name;
+            }
+            if (SemanticEvidence::isCallTransferShadowEnabled() &&
+                !M->Args.empty()) {
+              Stage0CallTransactionItemInput receiverInput;
+              receiverInput.Argument = Met->Object.get();
+              receiverInput.ArgumentType = stage0PreMutationReceiverType;
+              receiverInput.PreparedActual = stage0PreMutationReceiverFacts;
+              receiverInput.FormalType =
+                  M->Args[0].ResolvedType
+                      ? M->Args[0].ResolvedType
+                      : resolveType(Sema::synthesizePhysicalTypeObject(
+                                        M->Args[0]),
+                                    false);
+              receiverInput.FormalIsCeded = M->Args[0].IsCeded;
+              receiverInput.FormalDeclaration =
+                  buildStage0FormalDeclarationFacts(&M->Args[0]);
+              receiverInput.FormalIndex = 1;
+              std::vector<Stage0CallTransactionItemInput>
+                  transactionArguments;
+              for (size_t index = 0; index < Met->Args.size() &&
+                                     index + 1 < M->Args.size();
+                   ++index) {
+                Stage0CallTransactionItemInput input;
+                input.Argument = Met->Args[index].get();
+                input.FormalType =
+                    M->Args[index + 1].ResolvedType
+                        ? M->Args[index + 1].ResolvedType
+                        : resolveType(Sema::synthesizePhysicalTypeObject(
+                                          M->Args[index + 1]),
+                                      false);
+                input.FormalIsCeded = M->Args[index + 1].IsCeded;
+                input.FormalIsInit = M->Args[index + 1].IsInit;
+                input.FormalDeclaration = buildStage0FormalDeclarationFacts(
+                    &M->Args[index + 1]);
+                input.ArgumentIndex = static_cast<unsigned>(index + 1);
+                input.FormalIndex = static_cast<unsigned>(index + 2);
+                transactionArguments.push_back(std::move(input));
+              }
+              recordExplicitCedeStage0Transaction(
+                  Met, traitName + "::" + Met->Method,
+                  CallTransferRoute::DynamicTraitMethod,
+                  std::move(receiverInput),
+                  std::move(transactionArguments),
+                  &*stage0PreMutationCallSnapshot,
+                  static_cast<unsigned>(expectedArgs),
+                  static_cast<unsigned>(Met->Args.size()),
+                  Met->Args.size() == expectedArgs);
+            }
+            if (!preflightExplicitCallCedeAliases(
+                    Met->Args, dynamicFormals, dynamicNames)) {
+              markExplicitCedeStage0RouteValidationComplete(Met);
+              return toka::Type::fromString("unknown");
+            }
+            for (size_t i = 0; i < Met->Args.size() && i < expectedArgs; ++i) {
+              Met->Args[i] = foldGenericConstant(std::move(Met->Args[i]));
+              const auto &param = M->Args[i + 1];
+              auto expectedTy =
+                  param.ResolvedType
+                      ? param.ResolvedType
+                      : resolveType(Sema::synthesizePhysicalTypeObject(param));
+              auto argTy = checkExpr(Met->Args[i].get(), expectedTy);
+              projectOwnedStringView(Met->Args[i], argTy, expectedTy);
+              const bool stage1ExplicitDynamicParameter =
+                  m_EnableStage1ExplicitCallerCede &&
+                  isStage1ConcreteMethodParameter(param);
+              if (signatureDynamicSlice && param.IsCeded) {
+                if (Met->Args.size() == 1) {
+                  elaborateSignatureDrivenCedeArgument(
+                      Met->Args[i], argTy, expectedTy, true,
+                      stage1ExplicitDynamicParameter);
+                } else if (elaborateSignatureDrivenCedeArgument(
+                               Met->Args[i], argTy, expectedTy, false,
+                               stage1ExplicitDynamicParameter)) {
+                  plannedDynamicCede[i] = true;
+                  pendingDynamicCedes.push_back(
+                      {i, argTy, expectedTy, stage1ExplicitDynamicParameter});
+                }
+              }
+              AccessPath dynamicArgPath =
+                  canonicalizeAccessPath(makeAccessPath(Met->Args[i].get()));
+              if (dynamicArgPath)
+                dynamicArgumentPaths.push_back({dynamicArgPath, i});
+              auto *callerCede =
+                  dynamic_cast<CedeExpr *>(Met->Args[i].get());
+              const bool namedStage1Source =
+                  stage1ExplicitDynamicParameter && param.IsCeded &&
+                  callerCede == nullptr &&
+                  isStage1NamedSource(Met->Args[i].get());
+              const bool cedeExempt = param.IsCeded && !namedStage1Source &&
+                                      (canImplicitlyPassToCede(argTy) ||
+                                       canPreserveBareSignatureCede(argTy));
+              const bool callerCeded =
+                  callerCede != nullptr ||
+                  (i < plannedDynamicCede.size() && plannedDynamicCede[i]);
+              if (param.IsCeded && !callerCeded && !cedeExempt) {
+                error(Met->Args[i].get(),
+                      DiagID::ERR_SEMA_ARGUMENT_MUST_BE_EXPLICITLY_PASSED_WITH_C);
+                if (param.Loc.isValid())
+                  DiagnosticEngine::report(param.Loc, DiagID::NOTE_GENERIC,
+                                           "cede parameter declared here");
+              }
+              if (param.IsCeded) {
+                const std::string subject =
+                    getPathString(Met->Args[i].get());
+                const auto evidenceV2 =
+                    classifyCedeEvidenceV2(Met->Args[i].get(), argTy);
+                recordDecision(
+                    Met->Args[i].get(), SemanticRuleID::OwnCede001,
+                    SemanticOperation::CedeObligation,
+                    (!callerCeded && !cedeExempt) ? SemanticDecision::Reject
+                                                 : SemanticDecision::Allow,
+                    (!callerCeded && !cedeExempt)
+                        ? SemanticReason::MissingExplicitCede
+                        : SemanticReason::CedeConsumed,
+                    subject, param.Name, param.Loc);
+                SemanticEvidence::recordCedeObligation(
+                    CedeObligationStage::CallerTransfer,
+                    (!callerCeded && !cedeExempt)
+                        ? CedeObligationStatus::Violated
+                        : CedeObligationStatus::Fulfilled,
+                    (!callerCeded && !cedeExempt)
+                        ? SemanticReason::MissingExplicitCede
+                        : SemanticReason::CedeConsumed,
+                    subject, param.Name, Met->Args[i]->Loc,
+                    param.Loc, evidenceV2.Spelling, evidenceV2.Transfer,
+                    evidenceV2.Source);
+              }
+              if (M->Effect == EffectKind::Async) {
+                checkStartBoundaryArgument(
+                    Met->Args[i].get(), argTy, param.IsCeded,
+                    callerCede != nullptr ||
+                        (i < plannedDynamicCede.size() &&
+                         plannedDynamicCede[i]),
+                    param.Name, param.Loc);
+              }
+              if (expectedTy && expectedTy->isRawPointer() &&
+                  isUnnarrowedBareNullableRawExpr(Met->Args[i].get())) {
+                error(Met->Args[i].get(), DiagID::ERR_MORPHOLOGY_MISMATCH,
+                      expectedTy->IsNullable ? "?" : "*", "value");
+              } else if (!methodArgumentCompatible(expectedTy, argTy))
+                error(Met->Args[i].get(),
+                      DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED,
+                      std::to_string(i + 1),
+                      M->Args[i + 1].Type == "usize" ? "usize" : expectedTy->toString(),
+                      argTy->toString());
+            }
+            for (size_t left = 0; left < dynamicArgumentPaths.size(); ++left) {
+              for (size_t right = left + 1;
+                   right < dynamicArgumentPaths.size(); ++right) {
+                const auto &[leftPath, leftIndex] = dynamicArgumentPaths[left];
+                const auto &[rightPath, rightIndex] =
+                    dynamicArgumentPaths[right];
+                if (!PALCheckerState.pathsOverlap(leftPath, rightPath) ||
+                    (!plannedDynamicCede[leftIndex] &&
+                     !plannedDynamicCede[rightIndex]))
+                  continue;
+                error(Met->Args[rightIndex].get(),
+                      DiagID::ERR_CALL_ARGUMENT_ALIAS_CONFLICT,
+                      rightPath.toLegacyString(), leftPath.toLegacyString());
+              }
+            }
+            if (!pendingDynamicCedes.empty()) {
+              const auto &records = DiagnosticEngine::records();
+              const bool dynamicHasError =
+                  std::any_of(records.begin() +
+                                  std::min(dynamicDiagnosticStart,
+                                           records.size()),
+                              records.end(), [](const auto &record) {
+                                return record.Level == DiagLevel::Error;
+                              });
+              if (!dynamicHasError) {
+                for (const auto &pending : pendingDynamicCedes)
+                  elaborateSignatureDrivenCedeArgument(
+                      Met->Args[pending.Index], pending.ArgumentType,
+                      pending.FormalType, true,
+                      pending.RequireExplicitNamedSource);
+              }
+            }
+          }
+          if (SemanticEvidence::isCallTransferShadowEnabled()) {
+            const size_t formalArgs = M->Args.empty() ? 0 : M->Args.size() - 1;
+            if (!m_EnableSignatureDrivenCallCede && !M->Args.empty()) {
+              Stage0CallTransactionItemInput receiverInput;
+              receiverInput.Argument = Met->Object.get();
+              receiverInput.ArgumentType = stage0PreMutationReceiverType;
+              receiverInput.PreparedActual = stage0PreMutationReceiverFacts;
+              receiverInput.FormalType =
+                  M->Args[0].ResolvedType
+                      ? M->Args[0].ResolvedType
+                      : resolveType(Sema::synthesizePhysicalTypeObject(
+                                        M->Args[0]),
+                                    false);
+              receiverInput.FormalIsCeded = M->Args[0].IsCeded;
+              receiverInput.FormalDeclaration =
+                  buildStage0FormalDeclarationFacts(&M->Args[0]);
+              receiverInput.FormalIndex = 1;
+              std::vector<Stage0CallTransactionItemInput>
+                  transactionArguments;
+              for (size_t index = 0; index < Met->Args.size() &&
+                                     index < formalArgs;
+                   ++index) {
+                const auto &param = M->Args[index + 1];
+                Stage0CallTransactionItemInput input;
+                input.Argument = Met->Args[index].get();
+                input.FormalType =
+                    param.ResolvedType
+                        ? param.ResolvedType
+                        : resolveType(
+                              Sema::synthesizePhysicalTypeObject(param),
+                              false);
+                input.FormalIsCeded = param.IsCeded;
+                input.FormalIsInit = param.IsInit;
+                input.FormalDeclaration =
+                    buildStage0FormalDeclarationFacts(&param);
+                input.ArgumentIndex = static_cast<unsigned>(index + 1);
+                input.FormalIndex = static_cast<unsigned>(index + 2);
+                transactionArguments.push_back(std::move(input));
+              }
+              recordExplicitCedeStage0Transaction(
+                  Met, traitName + "::" + Met->Method,
+                  CallTransferRoute::DynamicTraitMethod,
+                  std::move(receiverInput),
+                  std::move(transactionArguments),
+                  &*stage0PreMutationCallSnapshot,
+                  static_cast<unsigned>(formalArgs),
+                  static_cast<unsigned>(Met->Args.size()),
+                  Met->Args.size() == formalArgs);
+            }
+            for (size_t i = 0; i < Met->Args.size() && i < formalArgs; ++i) {
+              const auto &param = M->Args[i + 1];
+              auto expectedTy = param.ResolvedType
+                                    ? param.ResolvedType
+                                    : resolveType(
+                                          Sema::synthesizePhysicalTypeObject(
+                                              param));
+              // Dynamic-trait dispatch does not otherwise evaluate its
+              // arguments in this legacy route.  Shadow collection must
+              // therefore query already-known syntax/scope facts instead
+              // of calling checkExpr and committing ownership state.
+              auto argTy = queryShadowCallArgumentType(Met->Args[i].get(),
+                                                       expectedTy);
+              const bool legacyCedeExempt =
+                  param.IsCeded && canImplicitlyPassToCede(argTy);
+              recordShadowCallTransfer(
+                  Met, Met->ShadowArgumentTransfers,
+                  static_cast<unsigned>(i + 1),
+                  static_cast<unsigned>(i + 2), Met->Args[i].get(), argTy,
+                  expectedTy, param.IsCeded, param.IsInit, false, false,
+                  legacyCedeExempt,
+                  CallTransferRoute::DynamicTraitMethod,
+                  traitName + "::" + Met->Method, param.Name, param.Loc,
+                  M->Effect == EffectKind::Async,
+                  CallExecutionBoundary::None,
+                  buildStage0FormalDeclarationFacts(&param));
+            }
+          }
+          markExplicitCedeStage0RouteValidationComplete(Met);
+          return toka::Type::fromString(M->ReturnType);
+        }
+      }
+    }
+  }
+
+  return nullptr;
+}
+
+} // namespace toka

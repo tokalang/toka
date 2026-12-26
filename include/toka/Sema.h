@@ -1527,6 +1527,16 @@ private:
   PartialMovePlan admittedPartialMovePlan(const SymbolInfo &info);
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
+  void checkDynTraitApplications(Module &M);
+  bool methodArgumentCompatible(const std::shared_ptr<Type> &formal,
+                                const std::shared_ptr<Type> &actual);
+  static bool isStage1ConcreteMethodParameter(const FunctionDecl::Arg &arg);
+  std::shared_ptr<Type> checkDynTraitCall(
+      MethodCallExpr *Met, const std::string &ObjType,
+      CallArgumentRollbackGuard &methodCallRollback,
+      const std::shared_ptr<Type> &stage0PreMutationReceiverType,
+      const std::optional<ExplicitCedePreparedFacts> &stage0PreMutationReceiverFacts,
+      const std::optional<Stage0CallSnapshot> &stage0PreMutationCallSnapshot);
   bool hasOrdinaryDynImpl(const DynTraitType &target,
                           const std::shared_ptr<Type> &source) const;
   std::shared_ptr<DynTraitType> resolveDynTraitType(
