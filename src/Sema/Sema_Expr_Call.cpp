@@ -6555,6 +6555,18 @@ bool Sema::checkConsumingArgumentEscape(
     ASTNode *callSite,
     Expr *methodReceiver) {
   if (!argument) return true;
+  if (paramType && paramType->typeKind == Type::DynTrait && calleeFn &&
+      formalIndex < calleeFn->Args.size() && getDependencyPathString(argument).empty()) {
+    const auto &formal = calleeFn->Args[formalIndex];
+    for (const auto &route : calleeFn->ReturnContract.Routes) {
+      for (const auto &source : route.Sources) {
+        if (source.Root == formal.Name) {
+          error(argument, DiagID::ERR_BORROW_LIFETIME, calleeFn->Name, formal.Name);
+          return false;
+        }
+      }
+    }
+  }
   bool isCallerCeded = dynamic_cast<CedeExpr *>(argument) != nullptr;
   Expr *exactValue = argument;
   if (auto *cede = dynamic_cast<CedeExpr *>(argument))
@@ -9984,6 +9996,7 @@ void Sema::validateAtomicOrderingArguments(
 
 // Stage 5c: Object-Oriented Call Expression Check
 std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
+  Call->DynArguments.clear();
   Call->ResolvedCallable.reset();
 
   Stage0TransactionFinalizer stage0TransactionFinalizer(*this, Call);
@@ -12665,7 +12678,7 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
   if (!directArgumentRollback)
     directArgumentRollback.emplace(*this, Call->Args,
                                    isGenericDirectCall || isTaskResultCall ||
-                                       directHasReceiverPoststate);
+                                       directHasReceiverPoststate || m_HasBoundDyn);
 
   // 5. Synthesize FunctionType
   // ParamTypes, ReturnType
@@ -14591,9 +14604,15 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
         paramIsHatted && paramIsRebindable && paramType && argType &&
         paramType->isRawPointer() && argType->isRawPointer() &&
         paramType->IsNullable != argType->IsNullable;
+    const auto &freeFormal = Fn && i < Fn->Args.size() ? Fn->Args[i].TypeSyntax
+                           : Ext && i < Ext->Args.size() ? Ext->Args[i].TypeSyntax
+                                                        : nullptr;
     const bool legacyTypeMismatch =
         morphologyValid && !diagnosedNull && !consumingFunctionToDyn &&
+        !(paramType && paramType->typeKind == Type::DynTrait && lacksPayloadCapability) &&
         (!isTypeCompatible(paramType, argType) ||
+         !planDynArgument(Call->DynArguments, i, Call->Args[i].get(), argType,
+                          paramType, paramIsValueMutable, DynCallSite::Free, freeFormal) ||
          rebindableRawOuterNullMismatch);
     if (d3ObservationInput && i == 0)
       d3LegacyTypeMismatch = legacyTypeMismatch;

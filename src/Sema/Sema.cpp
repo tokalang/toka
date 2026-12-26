@@ -2300,122 +2300,6 @@ void Sema::recordSlice5InterfaceFacts(Module &M) {
   std::sort(M.InterfaceV2Facts.begin(), M.InterfaceV2Facts.end());
 }
 
-static bool typeMentionsSelf(const std::string &typeName) {
-  std::string type = trimTypeString(typeName);
-  size_t pos = 0;
-  while ((pos = type.find("Self", pos)) != std::string::npos) {
-    bool startOk = pos == 0 ||
-                   (!std::isalnum(static_cast<unsigned char>(type[pos - 1])) &&
-                    type[pos - 1] != '_');
-    size_t end = pos + 4;
-    bool endOk =
-        end >= type.size() ||
-        (!std::isalnum(static_cast<unsigned char>(type[end])) &&
-         type[end] != '_');
-    if (startOk && endOk)
-      return true;
-    pos = end;
-  }
-  return false;
-}
-
-bool Sema::validateDynTraitObjectSafety(const std::string &traitName,
-                                        SourceLocation loc) {
-  const std::string family = getTraitFamilyName(traitName);
-  if (family == "Encap" || family == "Copy") {
-    DiagnosticEngine::report(
-        loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE, family, family,
-        "compiler-known policy and Copy markers have no dynamic method dictionary");
-    HasError = true;
-    return false;
-  }
-
-  TraitDecl *trait = findVisibleTraitDecl(traitName, loc);
-  if (!trait)
-    return true;
-
-  auto fail = [&](const std::string &reason) {
-    SourceLocation reportLoc = loc.isValid() ? loc : trait->Loc;
-    DiagnosticEngine::report(reportLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
-                             trait->Name, trait->Name, reason);
-    HasError = true;
-    return false;
-  };
-
-  if (!trait->GenericParams.empty())
-    return fail("generic traits are not yet object-safe");
-  if (!trait->AssociatedTypes.empty())
-    return fail("missing binding for '" + trait->AssociatedTypes.front().Name + "'");
-
-  for (const auto &method : trait->Methods) {
-    if (method->Effect == EffectKind::Async)
-      return fail("async trait methods are not object-safe; dynamic dispatch is not supported");
-    if (!method->GenericParams.empty())
-      return fail("method '" + method->Name + "' is generic");
-    if (typeMentionsSelf(method->ReturnType))
-      return fail("method '" + method->Name +
-                  "' mentions Self in its return type");
-    for (const auto &arg : method->Args) {
-      if (arg.Name == "self")
-        continue;
-      if (typeMentionsSelf(arg.Type))
-        return fail("method '" + method->Name +
-                    "' mentions Self outside the receiver");
-    }
-  }
-
-  return true;
-}
-
-bool Sema::validateDynTraitObjectSafetyInType(const std::string &typeName,
-                                              SourceLocation loc) {
-  return validateDynTraitObjectSafetyInType(toka::Type::fromString(typeName),
-                                            loc);
-}
-
-bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
-                                              SourceLocation loc) {
-  if (!type)
-    return true;
-
-  bool ok = true;
-  if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
-    // Applications have their own formation check, including dormant bodies.
-    return !dyn->Trait.Bindings.empty() ||
-           validateDynTraitObjectSafety(dyn->Trait.Name, loc);
-  }
-
-  if (type->isPointer()) {
-    ok = validateDynTraitObjectSafetyInType(type->getPointeeType(), loc) && ok;
-  }
-
-  if (auto arr = std::dynamic_pointer_cast<toka::ArrayType>(type)) {
-    ok = validateDynTraitObjectSafetyInType(arr->ElementType, loc) && ok;
-  }
-
-  if (auto fn = std::dynamic_pointer_cast<toka::FunctionType>(type)) {
-    for (const auto &param : fn->ParamTypes) {
-      ok = validateDynTraitObjectSafetyInType(param, loc) && ok;
-    }
-    ok = validateDynTraitObjectSafetyInType(fn->ReturnType, loc) && ok;
-  }
-
-  if (auto dynFn = std::dynamic_pointer_cast<toka::DynFnType>(type)) {
-    for (const auto &param : dynFn->ParamTypes) {
-      ok = validateDynTraitObjectSafetyInType(param, loc) && ok;
-    }
-    ok = validateDynTraitObjectSafetyInType(dynFn->ReturnType, loc) && ok;
-  }
-
-  if (auto shape = std::dynamic_pointer_cast<toka::ShapeType>(type)) {
-    for (const auto &arg : shape->GenericArgs) {
-      ok = validateDynTraitObjectSafetyInType(arg, loc) && ok;
-    }
-  }
-
-  return ok;
-}
-
 bool Sema::isTypeNameVisible(const std::string &typeName, SourceLocation loc) {
   std::string name = Type::stripMorphology(typeName);
   if (name.rfind("cede ", 0) == 0)
@@ -3160,42 +3044,7 @@ bool Sema::checkModule(Module &M) {
   CurrentModule = &M; // Set context
   // 1. Register all globals (Functions, Structs, etc.)
   registerGlobals(M);
-  // Until call and ABI validation is available, no application may reach
-  // lowering. Include aliases, externs and uninstantiated generic bodies.
-  for (const auto &syntax : M.DynTraitApplications) {
-    auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
-    auto resolved = resolveDynTraitType(type, true);
-    if (resolved) {
-      // Check RHS leaves at their use sites, never the serialized assignment.
-      auto checkName = [&](auto &&self, const TypeSyntaxPtr &node) -> void {
-        if (!node)
-          return;
-        if (node->NodeKind == TypeSyntax::Kind::Named &&
-            Type::fromSyntax(node)->isShape() && node->Text != "Self") {
-          if (!syntax->Trait->TypeParameters.count(node->Text) &&
-              !isTypeNameVisible(node->Text, node->Begin))
-            DiagnosticEngine::report(node->Begin, static_cast<int>(node->Text.size()),
-                                     DiagID::ERR_UNDEFINED_TYPE, node->Text);
-        }
-        self(self, node->Subject);
-        self(self, node->Result);
-        for (const auto &arg : node->Arguments)
-          self(self, arg.Type);
-        for (const auto &element : node->Elements)
-          self(self, element);
-        for (const auto &field : node->Fields)
-          self(self, field.Type);
-      };
-      for (const auto &item : syntax->Trait->Bindings)
-        checkName(checkName, item.Value);
-      DiagnosticEngine::report(
-          syntax->Trait->NameLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
-          syntax->Trait->Name, syntax->Trait->Name,
-          "dynamic dispatch with associated type bindings is not yet supported");
-    }
-    HasError = true;
-  }
-  if (!M.DynTraitApplications.empty()) {
+  if (!checkDynTraitApplications(M)) {
     CurrentModule = nullptr;
     exitScope();
     return false;
@@ -4259,8 +4108,13 @@ void Sema::declareGlobals(Module &M) {
   for (auto &Trait : M.Traits) {
     DeclarationLexicalScopes[Trait.get()] = &ms;
     Trait->DefinitionId = definitionIdentity(M, "toka.trait.v1;", Trait->Name);
-    if (Trait->Name == "PlaceIterator" && isTrustedCoreTraitsModule(M))
-      m_CorePlaceIteratorTrait = Trait.get();
+    if (isTrustedCoreTraitsModule(M)) {
+      if (Trait->Name == "PlaceIterator")
+        m_CorePlaceIteratorTrait = Trait.get();
+      if (Trait->Name == "Encap" || Trait->Name == "Copy" ||
+          Trait->Name == "Callable" || Trait->Name == "PlaceIterator")
+        m_NonDispatchableProtocols.insert(Trait.get());
+    }
     if (Trait->Name == "Clone" || Trait->Name == "Drop") {
       DiagnosticEngine::report(getLoc(Trait.get()), DiagID::ERR_GENERIC_SEMA,
                                "the legacy @Clone and @Drop facets are removed");
@@ -5388,6 +5242,7 @@ void Sema::registerImpl(ImplDecl *Impl) {
                 ? findVisibleTraitDecl(Impl->TraitName, getLoc(Impl))
                 : findTraitDecl(Impl->TraitName);
   std::string canonicalTrait = canonicalTraitName(Impl->TraitName, traitDecl);
+  indexDynImpl(traitDecl, resolvedSelfType, Impl);
   auto implOwner = DeclarationLexicalScopes.find(Impl);
   const bool qualifiedPlaceImpl =
       traitDecl && traitDecl == m_CorePlaceIteratorTrait &&
@@ -5978,6 +5833,7 @@ void Sema::declareImpl(ImplDecl *Impl) {
           ? nullptr
           : findVisibleTraitDecl(Impl->TraitName, getLoc(Impl));
   std::string canonicalTrait = canonicalTraitName(Impl->TraitName, traitDecl);
+  indexDynImpl(traitDecl, resolvedSelfType, Impl);
   auto requireSelfDependency = [&](const char *methodName) {
     for (const auto &method : Impl->Methods) {
       if (method->Name != methodName)
@@ -6663,6 +6519,7 @@ void Sema::checkFunction(FunctionDecl *Fn) {
   }
 
   if (Fn->ResolvedReturnType) {
+    validDynCarrier(Fn->ResolvedReturnType, Fn->Loc);
     if (m_EnableStage1ExplicitCallerCede &&
         (Fn->ResolvedReturnType->isFunction() || Fn->ResolvedReturnType->isDynFn() ||
          Fn->ResolvedReturnType->isUniquePtr() ||
@@ -6846,6 +6703,10 @@ void Sema::checkFunction(FunctionDecl *Fn) {
 
     if (argumentIndex < declarationFunction->Args.size()) {
       const auto &declaredArgument = declarationFunction->Args[argumentIndex];
+      if (m_HasBoundDyn && Info.TypeObj &&
+          (Info.TypeObj->typeKind != Type::DynTrait || Arg.IsCeded || Arg.IsInit ||
+           Fn->Effect != EffectKind::None || declaredArgument.IsAbstractWholeValue))
+        validDynCarrier(Info.TypeObj, argLoc);
       const size_t parameterCount =
           Info.TypeObj && Info.TypeObj->isFunction()
               ? std::static_pointer_cast<FunctionType>(Info.TypeObj)
@@ -9049,6 +8910,12 @@ Sema::GenericFunctionInstantiationResult Sema::instantiateGenericFunction(
       Arg.Permission.MorphicExempt = true;
     }
     applyTypeSyntaxSubst(Arg.TypeSyntax, Arg.Type);
+    if (!validateSpecializedDynFormal(Arg.TypeSyntax)) {
+      HasError = true;
+      exitScope();
+      RecursionDepth--;
+      return {nullptr, GenericSpecializationValidationState::Invalid};
+    }
   }
   if (Instance->ReturnContract.BindingBorrowsSoul &&
       !Instance->ReturnContract.BindingBorrowsWholeGenericValue &&

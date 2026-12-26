@@ -366,7 +366,8 @@ bool Parser::parseReturnDependencyRoute(ReturnContractSyntax &contract,
 }
 
 ReturnContractSyntax Parser::parseReturnContract(bool allowDependencies,
-                                                 bool allowNever) {
+                                                 bool allowNever,
+                                                 SourceLocation owner) {
   ReturnContractSyntax contract;
   if (!match(TokenType::Arrow))
     return contract;
@@ -420,7 +421,7 @@ ReturnContractSyntax Parser::parseReturnContract(bool allowDependencies,
       error(peek(), DiagID::ERR_PARSER_EXPECTED_RETURN_TYPE);
     } else {
       contract.TypeSyntax = parseTypeSyntax(true, false, false, allowNever, false,
-                                             TypeSyntaxPosition::Return);
+                                             TypeSyntaxPosition::Return, owner);
       contract.HasExplicitResultType = true;
       if (contract.BindingSoulWritable) {
         contract.TypeSyntax = TypeSyntax::morphology(
@@ -451,7 +452,7 @@ ReturnContractSyntax Parser::parseReturnContract(bool allowDependencies,
       advance();
   } else {
     contract.TypeSyntax = parseTypeSyntax(true, false, false, allowNever,
-                                          true, TypeSyntaxPosition::Return);
+                                          true, TypeSyntaxPosition::Return, owner);
     contract.HasExplicitResultType = true;
     contract.Type = canonicalType(contract.TypeSyntax);
     contract.End = contract.TypeSyntax->End;
@@ -1067,7 +1068,7 @@ std::unique_ptr<FunctionDecl> Parser::parseFunctionDecl(bool isPub) {
             !handleLayers.empty() &&
             handleLayers.back().Morphology == BindingMorphology::Raw;
         argTypeSyntax = parseTypeSyntax(true, false, false, false, allowArgDirectVoid,
-                                          TypeSyntaxPosition::NamedParameter);
+                                         TypeSyntaxPosition::NamedParameter, argName.Loc);
         argType = canonicalType(argTypeSyntax);
       }
       bool nameIsMorphic = !argName.Text.empty() && argName.Text[0] == '\'';
@@ -1142,7 +1143,7 @@ std::unique_ptr<FunctionDecl> Parser::parseFunctionDecl(bool isPub) {
   }
   consume(TokenType::RParen, DiagID::ERR_EXPECTED_RPAREN);
 
-  ReturnContractSyntax contract = parseReturnContract(true, true);
+  ReturnContractSyntax contract = parseReturnContract(true, true, name.Loc);
   parseWhereConstraints(genericParams);
   parseReturnContractEffects(contract);
   OutcomeContractSyntax outcomeContract = parseOutcomeContract();
@@ -1324,7 +1325,7 @@ std::unique_ptr<ExternDecl> Parser::parseExternDecl() {
   }
   consume(TokenType::RParen, DiagID::ERR_EXPECTED_RPAREN);
 
-  ReturnContractSyntax contract = parseReturnContract(false, false);
+  ReturnContractSyntax contract = parseReturnContract(false, false, name.Loc);
   expectEndOfStatement();
 
   auto node = std::make_unique<ExternDecl>(name.Text, std::move(args),
@@ -1478,7 +1479,8 @@ std::unique_ptr<TypeAliasDecl> Parser::parseTypeAliasDecl(bool isPub) {
 
   consume(TokenType::Equal, DiagID::ERR_EXPECTED_EQUAL);
 
-  TypeSyntaxPtr targetTypeSyntax = parseRequiredTypeSyntax();
+  TypeSyntaxPtr targetTypeSyntax = parseRequiredTypeSyntax(
+      false, TypeSyntaxPosition::NonReturn, name.Loc);
   std::string targetType = canonicalType(targetTypeSyntax);
 
   expectEndOfStatement();

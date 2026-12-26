@@ -33,6 +33,11 @@ AggregateTransferKind Sema::qualifyAggregateTransfer(
     Expr *source, const std::shared_ptr<Type> &destinationType) {
   if (!source)
     return AggregateTransferKind::Unqualified;
+  // Check before an inferred record is materialized into a synthetic shape.
+  // Its nominal name can no longer identify an escaping view in a field.
+  if (!validDynCarrier(source->ResolvedType ? source->ResolvedType : destinationType,
+                       source->Loc))
+    return AggregateTransferKind::Unqualified;
 
   Expr *identity = source;
   const CedeExpr *explicitTransfer = nullptr;

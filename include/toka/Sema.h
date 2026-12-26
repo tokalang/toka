@@ -394,6 +394,7 @@ public:
   /// \brief Run semantic analysis on the module.
   /// \return true if success, false if errors found.
   bool checkModule(Module &M);
+  bool validateDynLoweringAvailability();
   // Read-only, replacement-stable prerequisite; never infers a storage owner
   // from @Send, a shape name, Drop presence or the current initializer.
   NativeClosedPayloadResult
@@ -1527,12 +1528,45 @@ private:
   PartialMovePlan admittedPartialMovePlan(const SymbolInfo &info);
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
+  bool checkDynTraitApplications(Module &M);
+  void deferDynLowering(const DynTraitType &view, SourceLocation loc);
+  std::optional<std::pair<SourceLocation, std::string>> m_DeferredDyn;
+  bool m_HasBoundDyn = false;
+  std::map<std::pair<std::string, std::string>, ImplDecl *> m_DynImpls;
+  void indexDynImpl(const TraitDecl *trait, const std::shared_ptr<Type> &owner,
+                    ImplDecl *impl);
+  const ImplDecl *matchDynImpl(const DynTraitType &target,
+                              const std::shared_ptr<Type> &source);
+  bool validateSpecializedDynFormal(const TypeSyntaxPtr &syntax);
+  TypeSyntaxPtr dynImplBinding(const ImplDecl &impl, const std::string &name);
+  TypeSyntaxPtr normalizeDynBinding(TypeSyntaxPtr syntax,
+                                    const std::set<std::string> &parameters,
+                                    bool diagnose);
+  enum class DynCallSite { Free, Method };
+  bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
+                       Expr *arg, const std::shared_ptr<Type> &source,
+                       const std::shared_ptr<Type> &target, bool writable,
+                       DynCallSite site, const TypeSyntaxPtr &formal);
+  bool validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc);
+  std::shared_ptr<FunctionDecl> specializeDynMethod(
+      const DynTraitType &view, const FunctionDecl &method);
+  void applyMethodDependencies(MethodCallExpr *Met, FunctionDecl *FD,
+                               const std::shared_ptr<Type> &retType);
+  bool methodArgumentCompatible(const std::shared_ptr<Type> &formal,
+                                const std::shared_ptr<Type> &actual);
+  static bool isStage1ConcreteMethodParameter(const FunctionDecl::Arg &arg);
+  std::shared_ptr<Type> checkDynTraitCall(
+      MethodCallExpr *Met, const std::shared_ptr<Type> &objectType,
+      CallArgumentRollbackGuard &methodCallRollback,
+      const std::shared_ptr<Type> &stage0PreMutationReceiverType,
+      const std::optional<ExplicitCedePreparedFacts> &stage0PreMutationReceiverFacts,
+      const std::optional<Stage0CallSnapshot> &stage0PreMutationCallSnapshot);
   bool hasOrdinaryDynImpl(const DynTraitType &target,
                           const std::shared_ptr<Type> &source) const;
   std::shared_ptr<DynTraitType> resolveDynTraitType(
       const std::shared_ptr<DynTraitType> &type, bool diagnose);
-  bool validateDynTraitObjectSafety(const std::string &traitName,
-                                    SourceLocation loc);
+  bool validateDynTraitObjectSafety(const DynTraitType &view, SourceLocation loc);
+  std::set<const TraitDecl *> m_NonDispatchableProtocols;
   bool validateDynTraitObjectSafetyInType(const std::string &typeName,
                                           SourceLocation loc);
   bool validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,

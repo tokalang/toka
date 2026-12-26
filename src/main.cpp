@@ -2091,6 +2091,11 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+  // Check-only can inspect a fully validated call. No interface, IR or
+  // native artifact may use a dispatch ABI that has not been implemented.
+  if (!sema.validateDynLoweringAvailability())
+    return 1;
+
   std::vector<PendingSemanticManifestAttestation>
       pendingSemanticManifestAttestations;
   if (emitInterface) {

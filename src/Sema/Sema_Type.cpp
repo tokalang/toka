@@ -678,88 +678,6 @@ bool Sema::preservesIndirectionWriteMonotonicity(
   return true;
 }
 
-// The read-only return transfer planner and normal coercion must agree.
-// Only use an already resolved declaration and an existing implementation.
-bool Sema::hasOrdinaryDynImpl(const DynTraitType &target,
-                              const std::shared_ptr<Type> &source) const {
-  const auto &ref = target.Trait;
-  if (!ref.Declaration || !ref.Bindings.empty())
-    return false;
-  auto inner = source;
-  while (inner && inner->isPointer())
-    inner = inner->getPointeeType();
-  return inner && (inner->isShape() || inner->typeKind == Type::Primitive) &&
-         ImplMap.count(inner->getSoulName() + "@" + ref.Declaration->Name);
-}
-
-// Type formation only. A complete schema does not authorize dispatch.
-std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
-    const std::shared_ptr<DynTraitType> &type, bool diagnose) {
-  const auto &ref = type->Trait;
-  const auto *decl = ref.Declaration ? ref.Declaration
-                                    : findVisibleTraitDecl(ref.Name, ref.NameLoc);
-  if (!decl) {
-    if (diagnose)
-      DiagnosticEngine::report(ref.NameLoc, DiagID::ERR_UNDEFINED_TYPE, ref.Name);
-    return nullptr;
-  }
-  auto reject = [&](SourceLocation loc, const std::string &reason) {
-    if (diagnose)
-      DiagnosticEngine::report(loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
-                               ref.Name, ref.Name, reason);
-    return nullptr;
-  };
-  if (!decl->GenericParams.empty())
-    return reject(ref.NameLoc, "generic traits are not object-safe");
-
-  using Binding = DynTraitType::Reference::Binding;
-  std::map<std::string, const Binding *> byName;
-  for (const auto &item : decl->AssociatedTypes)
-    byName.emplace(item.Name, nullptr);
-  for (const auto &binding : ref.Bindings) {
-    if (binding.Name.empty())
-      return reject(binding.TypeBegin, "expected a named associated type binding");
-    auto slot = byName.find(binding.Name);
-    if (slot == byName.end())
-      return reject(binding.NameBegin, "unknown associated type '" + binding.Name + "'");
-    if (slot->second) {
-      reject(binding.NameBegin, "duplicate binding for '" + binding.Name + "'");
-      if (diagnose)
-        DiagnosticEngine::report(slot->second->NameBegin, DiagID::NOTE_GENERIC,
-                                 "first binding is here");
-      return nullptr;
-    }
-    if (auto *name = dynamic_cast<ShapeType *>(binding.Value.get());
-        name && name->Name == "_")
-      return reject(binding.TypeBegin, "expected an explicit associated type");
-    slot->second = &binding;
-  }
-
-  auto result = std::make_shared<DynTraitType>(*type);
-  auto &resolved = result->Trait;
-  resolved.Declaration = decl;
-  resolved.Bindings.clear();
-  for (const auto &item : decl->AssociatedTypes) {
-    auto *binding = byName.at(item.Name);
-    if (!binding)
-      return reject(ref.NameLoc, "missing binding for '" + item.Name + "'");
-    if (item.IsPer)
-      return reject(binding->NameBegin, "per type is not supported on dyn traits");
-    resolved.Bindings.push_back(*binding);
-    // Bind the type tree in its lexical module, without instantiating an
-    // implementation or reducing a nominal type to its layout.
-    const auto *scope = getLexicalModule(binding->TypeBegin);
-    auto syntax = binding->Value->toSyntax(binding->TypeBegin, binding->TypeEnd);
-    auto bound = bindGenericSourceTypeSyntax(
-        syntax, ref.TypeParameters, scope ? scope->SourceModule : CurrentModule,
-        true);
-    if (!bound)
-      return reject(binding->TypeBegin, "cyclic associated type binding");
-    resolved.Bindings.back().Value = Type::fromSyntax(bound);
-  }
-  return result;
-}
-
 std::string Sema::resolveType(const std::string &Type, bool force) {
   // This is a legacy/source-less entry point.  All semantic alias and
   // projection resolution happens in the object overload below.
@@ -1134,7 +1052,16 @@ std::shared_ptr<toka::Type> Sema::resolveType(std::shared_ptr<toka::Type> type,
             }
             return shape;
           }
-          return resolveType(targetTy, force);
+          auto expanded = resolveType(targetTy, force);
+          if (!aliasInfo.IsStrong && expanded && expanded->typeKind == Type::DynTrait) {
+            // The application supplies the view authority, independently of
+            // the alias body and the permissions on its associated items.
+            auto view = expanded->withAttributes(type->IsWritable, type->IsNullable,
+                                                  type->IsBlocked);
+            view->IsCede = type->IsCede;
+            return view;
+          }
+          return expanded;
         }
       }
     }
@@ -1712,6 +1639,25 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
       return false;
   }
 
+  // A specialized associated type retains its nominal alias declaration.
+  // Match a regular local use against that declaration, never its layout.
+  if (auto target = std::dynamic_pointer_cast<ShapeType>(T)) {
+    auto source = std::dynamic_pointer_cast<ShapeType>(S);
+    if (source && (target->NominalAlias || source->NominalAlias)) {
+      auto identity = [&](const std::shared_ptr<ShapeType> &type) {
+        if (type->NominalAlias)
+          return type->canonicalIdentity();
+        auto alias = TypeAliasMap.find(type->Name);
+        if (alias == TypeAliasMap.end() || !alias->second.IsStrong)
+          return type->canonicalIdentity();
+        auto exact = std::make_shared<ShapeType>(*type);
+        exact->NominalAlias = alias->second.Declaration;
+        return exact->canonicalIdentity();
+      };
+      return identity(target) == identity(source);
+    }
+  }
+
   // Identity: For strong aliases, this is the final authority.
   if (T->equals(*S))
     return true;
@@ -1816,8 +1762,12 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
     }
   }
 
-  if (auto *dyn = dynamic_cast<DynTraitType *>(T.get()))
-    return hasOrdinaryDynImpl(*dyn, S);
+  if (auto *dyn = dynamic_cast<DynTraitType *>(T.get())) {
+    if (auto *forward = dynamic_cast<DynTraitType *>(S.get()))
+      return dyn->Trait.Declaration && forward->Trait.Declaration &&
+             dyn->schemaIdentity() == forward->schemaIdentity();
+    return matchDynImpl(*dyn, S) != nullptr;
+  }
 
   auto primT = std::dynamic_pointer_cast<toka::PrimitiveType>(T);
   auto primS = std::dynamic_pointer_cast<toka::PrimitiveType>(S);

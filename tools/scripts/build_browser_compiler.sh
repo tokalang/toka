@@ -31,6 +31,7 @@ em++ -O3 -std=c++17 \
     "$repo_root/src/Sema/Sema_Stmt.cpp" \
     "$repo_root/src/Sema/Sema_Template.cpp" \
     "$repo_root/src/Sema/Sema_Type.cpp" \
+    "$repo_root/src/Sema/Sema_DynTrait.cpp" \
     "$repo_root/src/Sema/AccessPath.cpp" \
     "$repo_root/src/Sema/Sema_AccessPath.cpp" \
     "$repo_root/src/Sema/CanonicalDeclarationWitness.cpp" \
