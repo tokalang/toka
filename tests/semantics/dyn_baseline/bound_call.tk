@@ -1,0 +1,22 @@
+trait @Readable {
+    type Item
+    pub fn read(self) -> Item
+}
+
+shape Reader(value: i32)
+
+impl Reader@Readable {
+    type Item = i32
+    pub fn read(self) -> Item {
+        return self.value
+    }
+}
+
+fn consume(item: dyn @Readable<Item = i32>) -> i32 {
+    return item.read()
+}
+
+fn main() -> i32 {
+    auto reader = Reader(value = 23)
+    return consume(reader) - 23
+}

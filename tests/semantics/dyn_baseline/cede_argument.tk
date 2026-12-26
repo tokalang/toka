@@ -1,0 +1,21 @@
+trait @Sink {
+    pub fn put(self, cede value: i32) -> i32
+}
+
+shape Counter(base: i32)
+
+impl Counter@Sink {
+    pub fn put(self, cede value: i32) -> i32 {
+        return self.base + cede value
+    }
+}
+
+fn invoke(sink: dyn @Sink, cede value: i32) -> i32 {
+    return sink.put(cede value)
+}
+
+fn main() -> i32 {
+    auto sink = Counter(base = 10)
+    auto value = 5:i32
+    return invoke(sink, cede value) - 15
+}

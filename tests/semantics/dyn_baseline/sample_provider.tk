@@ -1,0 +1,11 @@
+pub trait @Measure {
+    pub fn measure(self) -> i32
+}
+
+pub shape Sample<T>(pub value: T, pub n: i32)
+
+impl<T> Sample<T>@Measure {
+    pub fn measure(self) -> i32 {
+        return self.n
+    }
+}
