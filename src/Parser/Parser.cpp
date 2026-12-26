@@ -1141,6 +1141,7 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
             checkPostfixNullablePayload(arg.Type);
         }
       };
+  m_WrittenTypeUses.push_back(syntax);
   checkPostfixNullablePayload(syntax);
   if (syntax && syntax->NodeKind == TypeSyntax::Kind::Invalid) {
     for (size_t index = 1; index < tokens.size(); ++index) {
@@ -1409,6 +1410,7 @@ std::unique_ptr<Module> Parser::parseModule() {
     }
   }
   module->DynTraitApplications = std::move(m_DynTraitApplications);
+  module->WrittenTypeUses = std::move(m_WrittenTypeUses);
   return module;
 }
 

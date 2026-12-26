@@ -122,9 +122,10 @@ bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
 
   bool ok = true;
   if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
-    // Applications have their own formation check, including dormant bodies.
-    return !dyn->Trait.Bindings.empty() ||
-           validateDynTraitObjectSafety(*dyn, loc);
+    // Source applications are checked with their declaration scope intact.
+    if (!dyn->Trait.Bindings.empty() || dyn->Trait.NameLoc.isValid())
+      return true;
+    return validateDynTraitObjectSafety(*dyn, loc);
   }
 
   if (type->isPointer()) {
@@ -182,42 +183,111 @@ bool Sema::validateDynLoweringAvailability() {
   return false;
 }
 
-void Sema::checkDynTraitApplications(Module &M) {
-  // Until call and ABI validation is available, no application may reach
-  // lowering. Include aliases, externs and uninstantiated generic bodies.
+bool Sema::validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc) {
+  if (!m_HasBoundDyn || !type)
+    return true;
+  const auto syntax = type->toSyntax();
+  if (!anyTypeNode(syntax, [](const TypeSyntax &node) {
+        return node.Trait && !node.Trait->Bindings.empty();
+      }))
+    return true;
+  DiagnosticEngine::report(loc, DiagID::ERR_GENERIC_SEMA,
+      "a bound dyn view cannot be stored, returned, captured or wrapped");
+  HasError = true;
+  return false;
+}
+
+bool Sema::checkDynTraitApplications(Module &M) {
+  m_HasBoundDyn |= !M.DynTraitApplications.empty();
+  bool valid = true;
+  // Some uses (including uninstantiated bodies) never reach checkExpr.
+  // Check ordinary facets here too, before later passes can skip them.
+  for (const auto &root : M.WrittenTypeUses) {
+    anyTypeNode(root, [&](const TypeSyntax &node) {
+      if (node.Trait && node.Trait->Bindings.empty()) {
+        const auto &ref = *node.Trait;
+        DynTraitType view({ref.Name, ref.NameLoc, {}, ref.Declaration, {}});
+        if (!validateDynTraitObjectSafety(view, ref.NameLoc))
+          valid = false;
+      }
+      return false;
+    });
+  }
+  if (!m_HasBoundDyn)
+    return valid;
   for (const auto &syntax : M.DynTraitApplications) {
     auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
     auto resolved = resolveDynTraitType(type, true);
-    if (resolved && validateDynTraitObjectSafety(*resolved, syntax->Trait->NameLoc)) {
-      // Check RHS leaves at their use sites, never the serialized assignment.
-      auto checkName = [&](auto &&self, const TypeSyntaxPtr &node) -> void {
-        if (!node)
-          return;
-        if (node->NodeKind == TypeSyntax::Kind::Named &&
-            Type::fromSyntax(node)->isShape() && node->Text != "Self") {
-          if (!syntax->Trait->TypeParameters.count(node->Text) &&
-              !isTypeNameVisible(node->Text, node->Begin))
-            DiagnosticEngine::report(node->Begin, static_cast<int>(node->Text.size()),
-                                     DiagID::ERR_UNDEFINED_TYPE, node->Text);
-        }
-        self(self, node->Subject);
-        self(self, node->Result);
-        for (const auto &arg : node->Arguments)
-          self(self, arg.Type);
-        for (const auto &element : node->Elements)
-          self(self, element);
-        for (const auto &field : node->Fields)
-          self(self, field.Type);
-      };
-      for (const auto &item : syntax->Trait->Bindings)
-        checkName(checkName, item.Value);
-      DiagnosticEngine::report(
-          syntax->Trait->NameLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
-          syntax->Trait->Name, syntax->Trait->Name,
-          "dynamic dispatch with associated type bindings is not yet supported");
+    if (!resolved || !validateDynTraitObjectSafety(*resolved, syntax->Trait->NameLoc)) {
+      valid = false;
+      continue;
     }
-    HasError = true;
+    deferDynLowering(*resolved, syntax->Trait->NameLoc);
+    for (const auto &item : syntax->Trait->Bindings) {
+      anyTypeNode(item.Value, [&](const TypeSyntax &node) {
+        if (node.NodeKind == TypeSyntax::Kind::Named && node.Text != "Self" &&
+            !syntax->Trait->TypeParameters.count(node.Text) &&
+            Type::fromSyntax(TypeSyntax::named(node.Text, node.Begin, node.End))->isShape() &&
+            !isTypeNameVisible(node.Text, node.Begin)) {
+          DiagnosticEngine::report(node.Begin, static_cast<int>(node.Text.size()),
+                                   DiagID::ERR_UNDEFINED_TYPE, node.Text);
+          valid = false;
+        }
+        if (node.Trait && !node.Trait->Bindings.empty()) {
+          DiagnosticEngine::report(node.Begin, DiagID::ERR_GENERIC_SEMA,
+                                   "a bound dyn view cannot be an associated item");
+          valid = false;
+        }
+        return false;
+      });
+    }
   }
+
+  // Classify written roots before generic specialization erases their use
+  // sites. An alias can name the complete view, never a container of views.
+  std::set<SourceLocation> allowed;
+  auto allowParams = [&](const FunctionDecl &fn) {
+    if (fn.Effect != EffectKind::None)
+      return;
+    for (const auto &arg : fn.Args)
+      if (arg.TypeSyntax && arg.Name != "self" && !arg.IsCeded &&
+          !arg.IsInit && !arg.IsMorphicExempt && !arg.DefaultValue &&
+          arg.Permission.HandleLayers.empty())
+        allowed.insert(arg.TypeSyntax->Begin);
+  };
+  for (const auto &alias : M.TypeAliases)
+    if (!alias->IsStrong && alias->TargetTypeSyntax)
+      allowed.insert(alias->TargetTypeSyntax->Begin);
+  for (const auto &fn : M.Functions)
+    allowParams(*fn);
+  for (const auto &impl : M.Impls)
+    for (const auto &method : impl->Methods)
+      allowParams(*method);
+  for (const auto &trait : M.Traits)
+    for (const auto &method : trait->Methods)
+      allowParams(*method);
+
+  auto isBound = [](const TypeSyntax &node) {
+    return node.Trait && !node.Trait->Bindings.empty();
+  };
+  for (const auto &use : M.WrittenTypeUses) {
+    if (!anyTypeNode(use, [&](const TypeSyntax &node) {
+          return isBound(node) || (node.NodeKind == TypeSyntax::Kind::Named &&
+                                   TypeAliasMap.count(node.Text));
+        }))
+      continue;
+    auto expanded = bindGenericSourceTypeSyntax(use, {}, &M);
+    if (!expanded || !anyTypeNode(expanded, isBound))
+      continue;
+    if (isBound(*expanded) && allowed.count(use->Begin))
+      continue;
+    DiagnosticEngine::report(use->Begin, DiagID::ERR_GENERIC_SEMA,
+        "bound dyn is only supported as a synchronous borrowed parameter or transparent alias");
+    valid = false;
+  }
+  if (!valid)
+    HasError = true;
+  return valid;
 }
 
 namespace {

@@ -1528,7 +1528,7 @@ private:
   PartialMovePlan admittedPartialMovePlan(const SymbolInfo &info);
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
-  void checkDynTraitApplications(Module &M);
+  bool checkDynTraitApplications(Module &M);
   void deferDynLowering(const DynTraitType &view, SourceLocation loc);
   std::optional<std::pair<SourceLocation, std::string>> m_DeferredDyn;
   bool m_HasBoundDyn = false;
@@ -1540,6 +1540,7 @@ private:
   bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
                        Expr *arg, const std::shared_ptr<Type> &source,
                        const std::shared_ptr<Type> &target, bool writable);
+  bool validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc);
   std::shared_ptr<FunctionDecl> specializeDynMethod(
       const DynTraitType &view, const FunctionDecl &method);
   void applyMethodDependencies(MethodCallExpr *Met, FunctionDecl *FD,

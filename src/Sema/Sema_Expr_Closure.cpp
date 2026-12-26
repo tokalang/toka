@@ -650,6 +650,8 @@ std::shared_ptr<toka::Type> Sema::checkClosureExpr(ClosureExpr *Clo) {
            continue;
         }
 
+        if (!validDynCarrier(infoPtr->TypeObj, Clo->Loc))
+           continue;
         if (!isExplicit) {
            Clo->ImplicitCaptures.push_back(varName);
            Clo->BoundaryImplicitCaptures.push_back(varName);

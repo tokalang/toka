@@ -2430,6 +2430,10 @@ void Sema::checkStmt(Stmt *S) {
         m_ControlFlowStack.pop_back();
         return;
       }
+      if (!validDynCarrier(InitTypeObj, Var->Loc)) {
+        m_ControlFlowStack.pop_back();
+        return;
+      }
       InitType = InitTypeObj->toString();
       if (auto *ascription = dynamic_cast<CastExpr *>(Var->Init.get());
           ascription && ascription->Kind == CastKind::Ascription) {

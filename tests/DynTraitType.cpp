@@ -211,8 +211,44 @@ alias NestedSpecific = dyn @First<Input = fn(u8)->(part: Holder<u8>@Source::Valu
   }
   CHECK(Type::fromSyntax(Parser::parseCanonicalType("dyn fn(i32)->i32"))->isDynFn());
   CHECK(!DiagnosticEngine::hasErrors());
-  // Formation is still closed, even in an unused alias. Check the actual
-  // frontend so a syntax round trip never counts as language admission.
+  // Check a real call, the selected slot and the substituted signature.
+  // Lowering remains gated separately until the ABI is available.
+  DiagnosticEngine::reset();
+  auto calls = parse("calls.tk", "client", "calls", R"(
+trait @Read {
+    type Item
+    pub fn size(self) -> i32
+    pub fn read(self#, value: Item) -> Item
+}
+alias View = dyn @Read<Item = u8>
+fn consume(r#: View) -> u8 { return r#.read(7:u8) }
+fn relay(r#: View) -> u8 { return consume(r#) }
+)");
+  CHECK(!DiagnosticEngine::hasErrors());
+  calls->Imports.clear();
+  Sema dispatch;
+  dispatch.declareGlobals(*calls);
+  CHECK(dispatch.checkModule(*calls));
+  auto returned = [&](size_t index) {
+    auto *stmt = dynamic_cast<ReturnStmt *>(
+        calls->Functions[index]->Body->Statements.front().get());
+    return stmt ? stmt->ReturnValue.get() : nullptr;
+  };
+  auto *method = dynamic_cast<MethodCallExpr *>(returned(0));
+  CHECK(method && method->DynDispatch);
+  const auto &plan = *method->DynDispatch;
+  CHECK(plan.Declaration == calls->Traits[0]->Methods[1].get());
+  CHECK(plan.Slot == 1 && plan.Writable && plan.Receiver.RootName == "r");
+  CHECK(plan.Signature->Args[1].ResolvedType->toString() == "u8");
+  CHECK(plan.Signature->ResolvedReturnType->toString() == "u8");
+  CHECK(plan.Consumed.size() == 1 && !plan.Consumed[0]);
+  auto *call = dynamic_cast<CallExpr *>(returned(1));
+  CHECK(call && call->DynArguments.count(0));
+  const auto &forward = call->DynArguments.at(0);
+  CHECK(forward.Forwarded && forward.Writable && !forward.Implementation);
+  CHECK(forward.Path.RootName == "r" && forward.Path.RootID);
+  CHECK(!dispatch.validateDynLoweringAvailability());
+  CHECK(DiagnosticEngine::records().back().Code == "E0617");
   const std::string read = R"(
 trait @Read {
     type Item
@@ -221,7 +257,7 @@ trait @Read {
 alias View = dyn @Read<)";
   int number = 0;
   for (const auto &[input, expected] : std::vector<std::pair<std::string, std::string>>{
-           {"Item = i32", "not yet supported"}, {"&i32#", "named associated"},
+           {"&i32#", "named associated"},
            {"Item = _", "explicit associated"}, {"Missing = u8", "unknown associated"},
            {"Item = u8, Item = u8", "duplicate binding"},
            {"Item = [Absent;4]", "Type 'Absent' is undefined"}}) {
@@ -275,19 +311,19 @@ alias Outside = dyn @Read<Item = A>
   Sema lexical;
   lexical.declareGlobals(*scopes);
   CHECK(!lexical.checkModule(*scopes));
-  int gated = 0;
+  int illegalCarriers = 0;
   std::vector<int> undefined;
   for (const auto &record : DiagnosticEngine::records()) {
     if (record.Level != DiagLevel::Error)
       continue;
-    if (record.Code == "E0617")
-      ++gated;
+    if (record.Code == "E0406" && record.Line == 7)
+      ++illegalCarriers;
     else {
       CHECK(record.Code == "E0463");
       undefined.push_back(record.Line);
     }
   }
-  CHECK(gated == 7);
+  CHECK(illegalCarriers == 1);
   CHECK(undefined == std::vector<int>({6, 11, 17}));
   return 0;
 }

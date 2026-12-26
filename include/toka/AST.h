@@ -3066,6 +3066,8 @@ class Module : public ASTNode {
 public:
   // Also covers types in uninstantiated bodies and source-hidden declarations.
   std::vector<TypeSyntaxPtr> DynTraitApplications;
+  // Root uses include casts and dormant bodies that Sema may never instantiate.
+  std::vector<TypeSyntaxPtr> WrittenTypeUses;
   std::string SourcePath;
   std::string ResolvedPath;
   bool IsRootModule = false;

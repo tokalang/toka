@@ -3044,8 +3044,7 @@ bool Sema::checkModule(Module &M) {
   CurrentModule = &M; // Set context
   // 1. Register all globals (Functions, Structs, etc.)
   registerGlobals(M);
-  checkDynTraitApplications(M);
-  if (!M.DynTraitApplications.empty()) {
+  if (!checkDynTraitApplications(M)) {
     CurrentModule = nullptr;
     exitScope();
     return false;
@@ -6520,6 +6519,7 @@ void Sema::checkFunction(FunctionDecl *Fn) {
   }
 
   if (Fn->ResolvedReturnType) {
+    validDynCarrier(Fn->ResolvedReturnType, Fn->Loc);
     if (m_EnableStage1ExplicitCallerCede &&
         (Fn->ResolvedReturnType->isFunction() || Fn->ResolvedReturnType->isDynFn() ||
          Fn->ResolvedReturnType->isUniquePtr() ||
@@ -6703,6 +6703,10 @@ void Sema::checkFunction(FunctionDecl *Fn) {
 
     if (argumentIndex < declarationFunction->Args.size()) {
       const auto &declaredArgument = declarationFunction->Args[argumentIndex];
+      if (m_HasBoundDyn && Info.TypeObj &&
+          (Info.TypeObj->typeKind != Type::DynTrait || Arg.IsCeded || Arg.IsInit ||
+           Fn->Effect != EffectKind::None || declaredArgument.IsAbstractWholeValue))
+        validDynCarrier(Info.TypeObj, argLoc);
       const size_t parameterCount =
           Info.TypeObj && Info.TypeObj->isFunction()
               ? std::static_pointer_cast<FunctionType>(Info.TypeObj)
