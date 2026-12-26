@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Check synchronous borrowed dyn formation, calls and the lowering boundary."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BASELINE = ROOT / "tests/semantics/dyn_baseline"
+MAIN = "\nfn main() -> i32 { return 0 }\n"
+READ = """trait @Read {
+    type Item
+    pub fn read(self#) -> Item
+    pub fn size(self) -> i32
+}
+shape Reader(value: i32)
+impl Reader@Read {
+    type Item = i32
+    pub fn read(self#) -> Item { return self.value }
+    pub fn size(self) -> i32 { return self.value }
+}
+alias View = dyn @Read<Item = i32>
+"""
+MUT = "fn consume(r#: View) -> i32 { return r#.read() }\n"
+SHARED = "fn inspect(r: View) -> i32 { return r.size() }\n"
+PROVIDER = """pub trait @Reader {
+    type Item
+    pub fn read(self) -> Item
+    fn secret(self) -> Item
+}
+pub shape Box(pub n: i32)
+impl Box@Reader {
+    type Item = i32
+    pub fn read(self) -> Item { return self.n }
+    fn secret(self) -> Item { return self.n }
+}
+"""
+
+
+def cases():
+    yield "real call", (BASELINE / "bound_call.tk").read_text(), ""
+    yield "consuming receiver", (BASELINE / "cede_receiver.tk").read_text(), "E0617"
+    yield "bound return", (BASELINE / "bound_return.tk").read_text(), "E0406"
+    for name, body, code in (
+        ("shared receiver", SHARED, ""),
+        ("writable receiver", MUT, ""),
+        ("parenthesized", "fn f(r: View) -> i32 { return (r).size() }", ""),
+        ("read-only", "fn f(r: View) -> i32 { return r.read() }", "E0443"),
+        ("no promotion", "fn f(r: View) -> i32 { return r#.read() }", "E0443"),
+        ("missing receiver marker", "fn f(r#: View) -> i32 { return r.read() }", "E0443"),
+        ("write", MUT + "fn f(x#: Reader) -> i32 { return consume(x#) }", ""),
+        ("warn", MUT + "fn f(x#: Reader) -> i32 { return consume(x) }", "W0408"),
+        ("unexpected marker", SHARED + "fn f(x#: Reader) -> i32 { return inspect(x#) }", "E04635"),
+        ("read-only source", MUT + "fn f(x: Reader) -> i32 { return consume(x#) }", "E04571"),
+        ("shared forward", SHARED + "fn f(x: View) -> i32 { return inspect(x) }", ""),
+        ("write forward", MUT + "fn f(x#: View) -> i32 { return consume(x#) }", ""),
+        ("no upgrade", MUT + "fn f(x: View) -> i32 { return consume(x#) }", "E04571"),
+        ("short reborrow", SHARED + """fn f(x#: View) -> i32 {
+    auto n = inspect(x)
+    return n + x#.read()
+}""", ""),
+        ("binding mismatch", SHARED + "fn f(x: dyn @Read<Item=u8>) -> i32 { return inspect(x) }", "E04571"),
+        ("wrong result", "fn f(x: View) -> bool { return x.size() }", "E0408"),
+        ("overlap", "fn use(a#: View, b: View) -> i32 { return a#.read() + b.size() }\n"
+                    "fn f(x#: Reader) -> i32 { return use(x#, x) }", "E0475"),
+        ("member overlap", """shape Host()
+impl Host {
+    fn use(self, a#: View, b: View) -> i32 { return a#.read() + b.size() }
+}
+fn f(h: Host, x#: Reader) -> i32 { return h.use(x#, x) }""", "E0475"),
+        ("independent fields", """shape Pair(a#: Reader, b: Reader)
+fn use(a#: View, b: View) -> i32 { return a#.read() + b.size() }
+fn f(x#: Pair) -> i32 { return use(x.a, x.b) }""", "W0408"),
+        ("existing loan", MUT + "fn f(x#: Reader) -> i32 { auto &b = &x\n return consume(x#) + b.size() }", "E0475"),
+        ("raw access", SHARED + "fn f(*x: Reader) -> i32 { return inspect(x) }", "E0625"),
+        ("field", "shape Holder(v: View)", "E0406"),
+        ("tuple", "alias Bad = (i32,View)", "E0406"),
+        ("capture", "fn f(r: View) { auto c = { => r.size() } }", "E0406"),
+        ("local", "fn f(r: View) { auto x = r }", "E0406"),
+        ("cast", "fn f(r: Reader) { auto x = r as View }", "E0406"),
+        ("async", "fn f(r: View) -> async i32 { return r.size() }", "E0406"),
+        ("wrapper", "fn f(&r: View) {}", "E0406"),
+        ("owning", "fn f(cede r: View) {}", "E0406"),
+        ("alias chain", "alias A<T> = dyn @Read<Item=T>\nalias V = A<i32>\nshape Holder(v: V)", "E0406"),
+    ):
+        yield name, READ + body + MAIN, code
+    for actual, code in (("i32", ""), ("u8", "E04571")):
+        yield "specialize " + actual, READ + """
+fn get<T>(r: dyn @Read<Item=T>) -> i32 { return r.size() }
+fn f(r: Reader) -> i32 { return get<""" + actual + ">(r) }" + MAIN, code
+    for protocol in ("Copy", "Encap", "Callable", "PlaceIterator"):
+        binding = {"Callable": "<Output=u8>", "PlaceIterator": "<Item=u8>"}.get(protocol, "")
+        yield protocol, ("import core/traits::{@" + protocol + " as Protocol}\n"
+                         "fn f(_x: dyn @Protocol" + binding + ") {}" + MAIN), "E0617"
+    for name, method in (("no self", "fn create() -> i32"),
+                         ("hidden cede", "fn finish(cede self) -> i32"),
+                         ("nested Self", "fn other(self) -> [Self;2]")):
+        yield name, ("trait @Bad {\n " + method + "\n pub fn good(self) -> i32\n}\n"
+                     "fn f(_x: dyn @Bad) {}" + MAIN), "E0617"
+    yield "receiver conflict", """trait @M { pub fn upd(self#, val: dyn @M) -> i32 }
+fn go(r#: dyn @M) -> i32 { return r#.upd(r) }
+""" + MAIN, "E0475"
+    yield "duplicate transfer", """trait @Sink {
+    type Item
+    pub fn take(self, cede value: Item, cede other: Item) -> i32
+}
+fn action(r: dyn @Sink<Item=i32>) -> i32 {
+    auto v = 2:i32
+    r.take(cede v, cede v)
+    return v
+}
+""" + MAIN, "E0475"
+    yield "generic host", """trait @R {
+    type Item
+    pub fn get(self) -> Item
+}
+shape Box<T>(value: T)
+impl<T> Box<T>@R {
+    type Item = T
+    pub fn get(self) -> Item { return self.value }
+}
+fn get(r: dyn @R<Item=u8>) -> u8 { return r.get() }
+fn main() -> i32 {
+    auto b = Box<u8>(value = 7:u8)
+    return get(b) as i32 - 7
+}
+""", ""
+    yield "reordered bindings", """trait @Codec {
+    type Input
+    type Output
+    pub fn convert(self, v: Input) -> Output
+}
+shape X()
+impl X@Codec {
+    type Output = i32
+    type Input = u8
+    pub fn convert(self, v: Input) -> Output { return v as i32 }
+}
+fn run(c: dyn @Codec<Output=i32,Input=u8>) -> i32 { return c.convert(7:u8) }
+fn main() -> i32 {
+    auto x = X()
+    return run(x) - 7
+}
+""", ""
+    yield "nested result", """import core/option::{Option}
+trait @View {
+    type Item
+    pub fn value(self) -> Option<Item>
+}
+fn get(r: dyn @View<Item=u8>) -> Option<u8> { return r.value() }
+""" + MAIN, ""
+    yield "ordinary consuming argument", """trait @Sink {
+    type Item
+    pub fn take(self#, cede value: Item) -> Item
+}
+fn go(r#: dyn @Sink<Item=i32>, cede x: i32) -> i32 { return r#.take(cede x) }
+""" + MAIN, ""
+    yield "nominal mismatch", READ + """type Count = i32
+fn accept(x: dyn @Read<Item=Count>) -> i32 { return x.size() }
+fn bad(r: Reader) -> i32 { return accept(r) }
+""" + MAIN, "E04571"
+    yield "hidden nested type", """pub trait @R {
+    type Item
+    pub fn read(self) -> Item
+}
+shape Hidden()
+pub fn leak(_v: dyn @R<Item=[Hidden;3]>) {}
+""" + MAIN, "E0406"
+    prerequisite = """trait @Base {}
+trait @Sub
+where:
+    Self: @Base
+{
+    type Item
+    pub fn own(self) -> Item
+}
+shape S()
+impl S@Base {}
+impl S@Sub {
+    type Item = i32
+    pub fn own(self) -> Item { return 7 }
+}
+alias SubView = dyn @Sub<Item=i32>
+"""
+    yield "prerequisite", prerequisite + """
+fn test(v: SubView) -> i32 { return v.own() }
+fn main() -> i32 {
+    auto s = S()
+    return test(s) - 7
+}
+""", ""
+    yield "no upcast", prerequisite + """
+fn base(_x: dyn @Base) {}
+fn test(v: SubView) { base(v) }
+""" + MAIN, "E04571"
+    yield "no inherited item", """trait @Base { type Item }
+trait @Sub
+where:
+    Self: @Base
+{
+    pub fn own(self) -> Item
+}
+fn reject(_v: dyn @Sub) {}
+""" + MAIN, "E0617"
+    loans = """trait @Reader {
+    type Item
+    pub fn view(self) -> &Item <- self
+    pub fn update(self#) -> i32
+}
+shape R(x: i32)
+impl R@Reader {
+    type Item = i32
+    pub fn view(self) -> &Item <- self { return self.&x }
+    pub fn update(self#) -> i32 { return self.x }
+}
+alias V = dyn @Reader<Item=i32>
+fn borrow(r: V) -> &i32 <- r { return r.view() }
+fn touch(r#: V) -> i32 { return r#.update() }
+"""
+    for name, body, code in (
+        ("returned loan", "fn f(r: R) -> i32 { auto &b = borrow(r)\n return b }", ""),
+        ("local escape", "fn f() -> &i32 { auto r = R(x=7)\n return borrow(r) }", "E0455"),
+        ("extended loan", "fn f(r#: R) -> i32 { auto &b = borrow(r)\n return touch(r#) + b }", "E0475"),
+        ("view loan", "fn f(r#: V) -> i32 { auto &b = r.view()\n return r#.update() + b }", "E0441"),
+        ("temporary loan", "fn f() { auto &b = borrow(R(x=7)) }", "E0456"),
+    ):
+        yield name, loans + body + MAIN, code
+    for name, origin, returned, code in (("loan", " <- self", " <- r", ""),
+                                         ("missing source", "", " <- r", "E0406"),
+                                         ("escape", " <- self", "", "E0454")):
+        yield name, ("trait @M { type Item\n pub fn get(self) -> &Item" + origin +
+                     " }\nfn go(r: dyn @M<Item=i32>) -> &i32" + returned +
+                     " { return r.get() }" + MAIN), code
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, required=True)
+    parser.add_argument("--all-modes", action="store_true")
+    parser.add_argument("--output-receipt", type=Path)
+    args = parser.parse_args()
+    tokac = args.build_dir.resolve() / "bin/tokac"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TOKA_")}
+    env.update(TOKA_LIB=str(ROOT / "lib"), TOKA_USE_LIB_CACHE="0")
+    results = []
+
+    def check(cwd, name, source, expected):
+        path = cwd / "main.tk"
+        path.write_text(source, encoding="utf-8")
+        modes = [("--check-only",)]
+        if args.all_modes or name == "real call":
+            modes.extend([("-c", "-o", "test.o"), ("--emit-llvm", "-o", "test.ll")])
+        for flags in modes:
+            cmd = [str(tokac), "--diagnostics-json", *flags, "-I", ".", path.name]
+            run = subprocess.run(cmd, cwd=cwd, env=env, text=True,
+                                 capture_output=True, timeout=90)
+            # Even valid bound views may only be checked until lowering is ready.
+            code = expected
+            if flags[0] != "--check-only" and not expected.startswith("E"):
+                code = "E0617"
+            diagnostics = json.loads(run.stdout)["diagnostics"]
+            errors = [d["code"] for d in diagnostics if d["severity"] == "error"]
+            codes = [d["code"] for d in diagnostics]
+            if (run.returncode != int(code.startswith("E")) or
+                    errors != ([code] if code.startswith("E") else []) or
+                    (code and code not in codes) or
+                    any((cwd / f).exists() for f in ("test.o", "test.ll", "test.tki"))):
+                raise RuntimeError(f"{name} {flags}: {run.returncode} {diagnostics} {run.stderr}")
+            results.append(dict(name=name, flags=flags, exit=run.returncode,
+                                diagnostics=diagnostics))
+
+    for name, source, expected in cases():
+        with tempfile.TemporaryDirectory() as work:
+            check(Path(work), name, source, expected)
+    for mode in ("source", "interface"):
+        with tempfile.TemporaryDirectory() as work:
+            cwd = Path(work)
+            if mode == "source":
+                (cwd / "provider.tk").write_text(PROVIDER, encoding="utf-8")
+            else:
+                with tempfile.TemporaryDirectory() as build:
+                    root = Path(build)
+                    (root / "provider.tk").write_text(PROVIDER, encoding="utf-8")
+                    subprocess.run([str(tokac), "-c", "--emit-interface", "provider.tk",
+                                    "-o", "provider.o"], cwd=root, env=env, check=True, timeout=90)
+                    for file in ("provider.o", "provider.tki"):
+                        shutil.copyfile(root / file, cwd / file)
+            for method, code in (("read", ""), ("secret", "E0437")):
+                check(cwd, mode + "-" + method, """import provider::{Box, @Reader as Local}
+fn use(x: dyn @Local<Item=i32>) -> i32 { return x.""" + method + """() }
+fn main() -> i32 {
+    auto x = Box(n = 7)
+    return use(x) - 7
+}
+""", code)
+    if args.output_receipt:
+        args.output_receipt.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    print(f"dyn trait semantics: {len(results)} checks passed")
+
+
+if __name__ == "__main__":
+    main()
