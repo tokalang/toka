@@ -98,6 +98,10 @@ fn f(x#: Pair) -> i32 { return use(x.a, x.b) }""", "W0408"),
         ("shared wrapper", "fn f(~r: View) {}", "E0406"),
         ("init", "fn f(init r: View) {}", "E0406"),
         ("owning", "fn f(cede r: View) {}", "E0406"),
+        ("item alias", "alias Bad = dyn @Read<Item=View>", "E0406"),
+        ("nested item alias", "fn f(r: dyn @Read<Item=[View;2]>) {}", "E0406"),
+        ("item substitution", "alias Wrap<T> = dyn @Read<Item=T>\nfn f(r: Wrap<View>) {}", "E0406"),
+        ("alias shadow", "alias T = View\nfn f<T>(x:T) -> T { return x }", ""),
         ("alias chain", "alias A<T> = dyn @Read<Item=T>\nalias V = A<i32>\nshape Holder(v: V)", "E0406"),
     ):
         yield name, READ + body + MAIN, code

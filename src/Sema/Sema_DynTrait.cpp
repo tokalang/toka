@@ -240,11 +240,6 @@ bool Sema::checkDynTraitApplications(Module &M) {
                                    DiagID::ERR_UNDEFINED_TYPE, node.Text);
           valid = false;
         }
-        if (node.Trait && !node.Trait->Bindings.empty()) {
-          DiagnosticEngine::report(node.Begin, DiagID::ERR_GENERIC_SEMA,
-                                   "a bound dyn view cannot be an associated item");
-          valid = false;
-        }
         return false;
       });
     }
@@ -286,8 +281,19 @@ bool Sema::checkDynTraitApplications(Module &M) {
     auto expanded = bindGenericSourceTypeSyntax(use, parameters, &M);
     if (!expanded || !anyTypeNode(expanded, isBound))
       continue;
-    if (isBound(*expanded) && allowed.count(use->Begin))
+    if (isBound(*expanded) && allowed.count(use->Begin)) {
+      // The outer view is admitted, but expanding an item alias or an
+      // enclosing generic alias can reveal a second, nested view.
+      for (const auto &item : expanded->Trait->Bindings) {
+        if (anyTypeNode(item.Value, isBound)) {
+          DiagnosticEngine::report(use->Begin, DiagID::ERR_GENERIC_SEMA,
+                                   "a bound dyn view cannot be an associated item");
+          valid = false;
+          break;
+        }
+      }
       continue;
+    }
     DiagnosticEngine::report(use->Begin, DiagID::ERR_GENERIC_SEMA,
         "bound dyn is only supported as a synchronous borrowed parameter or transparent alias");
     valid = false;
