@@ -7156,6 +7156,8 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
       expectedElemType = m_ExpectedType->getArrayElementType();
     }
     auto elemType = checkExpr(Repeat->Value.get(), expectedElemType);
+    if (!validDynCarrier(elemType, Repeat->Value->Loc))
+      return std::make_shared<UnresolvedType>("unknown");
     if (isUnnarrowedBareNullableRawExpr(Repeat->Value.get())) {
       error(Repeat->Value.get(), DiagID::ERR_MORPHOLOGY_MISMATCH, "?", "value");
     }
@@ -7191,12 +7193,16 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
       ArrLit->Elements[0] =
           foldGenericConstant(std::move(ArrLit->Elements[0])); // [FIX]
       auto ElemTyObj = checkExpr(ArrLit->Elements[0].get(), expectedElemType);
+      if (!validDynCarrier(ElemTyObj, ArrLit->Elements[0]->Loc))
+        return std::make_shared<UnresolvedType>("unknown");
       if (isUnnarrowedBareNullableRawExpr(ArrLit->Elements[0].get())) {
         error(ArrLit->Elements[0].get(), DiagID::ERR_MORPHOLOGY_MISMATCH, "?",
               "value");
       }
       for (size_t i = 1; i < ArrLit->Elements.size(); ++i) {
-        checkExpr(ArrLit->Elements[i].get(), ElemTyObj);
+        auto element = checkExpr(ArrLit->Elements[i].get(), ElemTyObj);
+        if (!validDynCarrier(element, ArrLit->Elements[i]->Loc))
+          return std::make_shared<UnresolvedType>("unknown");
         if (isUnnarrowedBareNullableRawExpr(ArrLit->Elements[i].get())) {
           error(ArrLit->Elements[i].get(), DiagID::ERR_MORPHOLOGY_MISMATCH, "?",
                 "value");

@@ -80,11 +80,23 @@ fn f(x#: Pair) -> i32 { return use(x.a, x.b) }""", "W0408"),
         ("raw access", SHARED + "fn f(*x: Reader) -> i32 { return inspect(x) }", "E0625"),
         ("field", "shape Holder(v: View)", "E0406"),
         ("tuple", "alias Bad = (i32,View)", "E0406"),
+        ("inferred record", "fn f(r: View) { auto x = (v = r, ok = true) }", "E0406"),
+        ("inferred array", "fn f(r: View) { auto x = [r,r] }", "E0406"),
+        ("repeated array", "fn f(r: View) { auto x = [r;2] }", "E0406"),
+        ("global", "const BAD: View = 0", "E0406"),
+        ("strong alias", "type Bad = View", "E0406"),
+        ("function type", "alias Bad = fn(View)->i32", "E0406"),
+        ("unknown trait", "alias Blind = dyn @Missing", "E0463"),
         ("capture", "fn f(r: View) { auto c = { => r.size() } }", "E0406"),
         ("local", "fn f(r: View) { auto x = r }", "E0406"),
         ("cast", "fn f(r: Reader) { auto x = r as View }", "E0406"),
         ("async", "fn f(r: View) -> async i32 { return r.size() }", "E0406"),
         ("wrapper", "fn f(&r: View) {}", "E0406"),
+        ("raw wrapper", "fn f(*r: View) {}", "E0406"),
+        ("nullable wrapper", "fn f(?r: View) {}", "E0406"),
+        ("unique wrapper", "fn f(^r: View) {}", "E0406"),
+        ("shared wrapper", "fn f(~r: View) {}", "E0406"),
+        ("init", "fn f(init r: View) {}", "E0406"),
         ("owning", "fn f(cede r: View) {}", "E0406"),
         ("alias chain", "alias A<T> = dyn @Read<Item=T>\nalias V = A<i32>\nshape Holder(v: V)", "E0406"),
     ):
@@ -194,6 +206,7 @@ fn main() -> i32 {
     return test(s) - 7
 }
 """, ""
+    yield "missing prerequisite", prerequisite.replace("impl S@Base {}", "") + MAIN, "E0608"
     yield "no upcast", prerequisite + """
 fn base(_x: dyn @Base) {}
 fn test(v: SubView) { base(v) }

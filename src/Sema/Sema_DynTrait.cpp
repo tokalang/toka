@@ -79,10 +79,10 @@ bool Sema::validateDynTraitObjectSafety(const DynTraitType &view,
 
   auto unsafeType = [&](const TypeSyntaxPtr &syntax) {
     return anyTypeNode(syntax, [&](const TypeSyntax &node) {
-      return (node.NodeKind == TypeSyntax::Kind::Named &&
-              (node.Text == "Self" || inherited.count(node.Text))) ||
-             (node.NodeKind == TypeSyntax::Kind::AssociatedProjection &&
-              inherited.count(node.MemberName));
+      // An explicit projection on a concrete owner does not inherit a
+      // prerequisite item merely because its member has the same spelling.
+      return node.NodeKind == TypeSyntax::Kind::Named &&
+             (node.Text == "Self" || inherited.count(node.Text));
     });
   };
   for (const auto &method : trait->Methods) {
@@ -206,9 +206,16 @@ bool Sema::checkDynTraitApplications(Module &M) {
     anyTypeNode(use.Syntax, [&](const TypeSyntax &node) {
       if (node.Trait && node.Trait->Bindings.empty()) {
         const auto &ref = *node.Trait;
-        DynTraitType view({ref.Name, ref.NameLoc, {}, ref.Declaration, {}});
-        if (!validateDynTraitObjectSafety(view, ref.NameLoc))
+        auto *trait = findVisibleTraitDecl(ref.Name, ref.NameLoc);
+        if (!trait) {
+          DiagnosticEngine::report(ref.NameLoc, DiagID::ERR_UNDEFINED_TYPE, ref.Name);
+          HasError = true;
           valid = false;
+        } else {
+          DynTraitType view({ref.Name, ref.NameLoc, {}, trait, {}});
+          if (!validateDynTraitObjectSafety(view, ref.NameLoc))
+            valid = false;
+        }
       }
       return false;
     });
