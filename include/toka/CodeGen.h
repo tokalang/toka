@@ -469,6 +469,9 @@ private:
                                               llvm::Value *objVal);
   llvm::Value *packDynArgument(const std::string &targetArgType,
                                const Expr *argExpr, llvm::Value *val);
+  bool lowerMethodArguments(const MethodCallExpr *expr, const FunctionDecl *fd,
+                            llvm::FunctionType *abi, bool isStatic, bool isSRet,
+                            std::vector<llvm::Value *> &args);
   PhysEntity genMethodCall(const MethodCallExpr *expr);
   PhysEntity genCallExpr(const CallExpr *expr);
   PhysEntity genPostfixExpr(const PostfixExpr *expr);
