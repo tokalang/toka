@@ -6665,306 +6665,8 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                      : toka::Type::fromString(
                            MethodMap[soulType][Met->Method]);
 
-        if (FD) {
-            bool hasExplicitDeps = !FD->LifeDependencies.empty();
-
-            auto mapParamToArg = [&](const std::string &paramName) -> std::string {
-               const std::string normalized =
-                   Type::stripMorphology(paramName);
-               for (size_t i = 0; i < FD->Args.size(); ++i) {
-                  const std::string argumentName =
-                      Type::stripMorphology(FD->Args[i].Name);
-                  if (normalized != argumentName &&
-                      !(normalized.size() > argumentName.size() &&
-                        normalized.compare(0, argumentName.size(),
-                                           argumentName) == 0 &&
-                        normalized[argumentName.size()] == '.'))
-                    continue;
-
-                  Expr *argument = i == 0 ? Met->Object.get()
-                                          : (i - 1 < Met->Args.size()
-                                                 ? Met->Args[i - 1].get()
-                                                 : nullptr);
-                  std::string path = getDependencyPathString(argument);
-                  if (path.empty())
-                    return "";
-                  if (normalized.size() > argumentName.size())
-                    path += normalized.substr(argumentName.size());
-                  return path;
-               }
-               return "";
-            };
-
-            if (hasExplicitDeps) {
-                for (const auto &dep : FD->LifeDependencies) {
-                   std::string argVar = mapParamToArg(dep);
-                   Expr *structuralArg = Met->Object.get();
-                   size_t matchedParamIdx = 0;
-                   for (size_t i = 0; i < FD->Args.size(); ++i) {
-                     const std::string argumentName =
-                         Type::stripMorphology(FD->Args[i].Name);
-                     const std::string normalized =
-                         Type::stripMorphology(dep);
-                     if (normalized == argumentName ||
-                         (normalized.size() > argumentName.size() &&
-                          normalized.compare(0, argumentName.size(),
-                                             argumentName) == 0 &&
-                          normalized[argumentName.size()] == '.')) {
-                       matchedParamIdx = i;
-                       if (i > 0 && i - 1 < Met->Args.size())
-                         structuralArg = Met->Args[i - 1].get();
-                       break;
-                     }
-                   }
-                   const bool isCededArg =
-                       (matchedParamIdx < FD->Args.size() &&
-                        FD->Args[matchedParamIdx].IsCeded) ||
-                       dynamic_cast<CedeExpr *>(structuralArg) != nullptr;
-                   if (argVar.empty() && !isCededArg)
-                     continue;
-
-                   bool isExpressionDependency =
-                       getPathString(structuralArg).empty();
-
-                   bool isCurrentFunctionParam = false;
-                   if (CurrentFunction && !argVar.empty()) {
-                     std::string baseArg = argVar;
-                     size_t dotPos = baseArg.find('.');
-                     if (dotPos != std::string::npos)
-                       baseArg = baseArg.substr(0, dotPos);
-                     for (const auto &arg : CurrentFunction->Args) {
-                       if (arg.Name == baseArg) {
-                         isCurrentFunctionParam = true;
-                         break;
-                       }
-                     }
-                   }
-
-                   SymbolInfo *argInfo = nullptr;
-                   std::shared_ptr<toka::Type> argResolvedType =
-                       structuralArg ? structuralArg->ResolvedType : nullptr;
-                   bool contributedDeps = false;
-
-                   Expr *unwrappedArg = structuralArg;
-                   while (unwrappedArg) {
-                     if (auto *c = dynamic_cast<CedeExpr *>(unwrappedArg)) {
-                       unwrappedArg = c->Value.get();
-                       continue;
-                     }
-                     if (auto *cast = dynamic_cast<CastExpr *>(unwrappedArg)) {
-                       unwrappedArg = cast->Expression.get();
-                       continue;
-                     }
-                     if (auto *unsafe = dynamic_cast<UnsafeExpr *>(unwrappedArg)) {
-                       unwrappedArg = unsafe->Expression.get();
-                       continue;
-                     }
-                     break;
-                   }
-                   if (auto *var = dynamic_cast<VariableExpr *>(unwrappedArg)) {
-                     if (CurrentScope->findSymbol(var->Name, argInfo)) {
-                       if (!argResolvedType)
-                         argResolvedType = argInfo->TypeObj;
-                     }
-                   }
-
-                   if (argInfo) {
-                     if (!argInfo->BorrowedFrom.empty()) {
-                       m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
-                       if (FD->Effect == EffectKind::Async)
-                         m_LastTaskResultDependencies.insert(argInfo->BorrowedFrom);
-                       contributedDeps = true;
-                     }
-                     if (!argInfo->LifeDependencySet.empty()) {
-                       m_LastLifeDependencies.insert(
-                           argInfo->LifeDependencySet.begin(),
-                           argInfo->LifeDependencySet.end());
-                       if (FD->Effect == EffectKind::Async)
-                         m_LastTaskResultDependencies.insert(
-                             argInfo->LifeDependencySet.begin(),
-                             argInfo->LifeDependencySet.end());
-                       contributedDeps = true;
-                     }
-                     if (isCededArg && !argInfo->FieldDependencySet.empty()) {
-                       for (const auto &pair : argInfo->FieldDependencySet) {
-                         m_LastLifeDependencies.insert(
-                             pair.second.begin(), pair.second.end());
-                         if (FD->Effect == EffectKind::Async)
-                           m_LastTaskResultDependencies.insert(
-                               pair.second.begin(), pair.second.end());
-                         contributedDeps = true;
-                       }
-                     }
-                   }
-                   if (isCededArg && structuralArg) {
-                     std::set<std::string> cededDeps;
-                     bool hasUnknownCededSource = false;
-                     collectConsumingExpressionDependencies(
-                         structuralArg, cededDeps, hasUnknownCededSource, true);
-                     if (!cededDeps.empty()) {
-                       m_LastLifeDependencies.insert(cededDeps.begin(),
-                                                     cededDeps.end());
-                       if (FD->Effect == EffectKind::Async)
-                         m_LastTaskResultDependencies.insert(cededDeps.begin(),
-                                                             cededDeps.end());
-                       contributedDeps = true;
-                     }
-                   }
-
-                   bool isLifetimeAnchor = false;
-                   if (argResolvedType) {
-                     auto soul = std::dynamic_pointer_cast<ShapeType>(
-                         argResolvedType->getSoulType());
-                     isLifetimeAnchor = soul && soul->Decl &&
-                                        soul->Decl->HasExplicitDrop &&
-                                        retType &&
-                                        resolveType(retType)->isReference();
-                   }
-                   if (!isCededArg && !argVar.empty() &&
-                       (isExpressionDependency || isCurrentFunctionParam ||
-                        !contributedDeps || isLifetimeAnchor)) {
-                     m_LastLifeDependencies.insert(argVar);
-                     if (FD->Effect == EffectKind::Async)
-                       m_LastTaskResultDependencies.insert(argVar);
-                   }
-                   if (FD->Effect == EffectKind::Async)
-                     m_HasTaskResultDependencies = true;
-                   recordDecision(
-                       Met, FD->Effect == EffectKind::Async
-                                ? SemanticRuleID::AsyncSuspend001
-                                : SemanticRuleID::EffRet001,
-                       SemanticOperation::EscapingDependency,
-                       SemanticDecision::Allow,
-                       SemanticReason::InterfaceContractApplied,
-                       argVar.empty() ? dep : argVar, dep,
-                       FD->Loc);
-                }
-            }
-            if (FD->Effect == EffectKind::Async) {
-                if (!hasExplicitDeps) {
-                    m_LastTaskResultDependencies.clear();
-                    m_HasTaskResultDependencies = true;
-                }
-                if (!FD->Args.empty() && Met->Object) {
-                    SymbolInfo *argInfo = nullptr;
-                    Expr *base = Met->Object.get();
-                    while (base) {
-                        if (auto *c = dynamic_cast<CedeExpr *>(base)) { base = c->Value.get(); continue; }
-                        if (auto *cast = dynamic_cast<CastExpr *>(base)) { base = cast->Expression.get(); continue; }
-                        if (auto *unsafe = dynamic_cast<UnsafeExpr *>(base)) { base = unsafe->Expression.get(); continue; }
-                        if (auto *mem = dynamic_cast<MemberExpr *>(base)) { base = mem->Object.get(); continue; }
-                        break;
-                    }
-                    if (auto *var = dynamic_cast<VariableExpr *>(base)) {
-                        CurrentScope->findSymbol(var->Name, argInfo);
-                    }
-                    if (FD->Args[0].IsCeded) {
-                        if (argInfo) {
-                            if (!argInfo->BorrowedFrom.empty())
-                                m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
-                            if (!argInfo->LifeDependencySet.empty())
-                                m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
-                                                              argInfo->LifeDependencySet.end());
-                            for (const auto &pair : argInfo->FieldDependencySet) {
-                                m_LastLifeDependencies.insert(pair.second.begin(),
-                                                              pair.second.end());
-                            }
-                        }
-                        std::set<std::string> cededDeps;
-                        bool hasUnknownCededSource = false;
-                        collectConsumingExpressionDependencies(
-                            Met->Object.get(), cededDeps, hasUnknownCededSource, true);
-                        m_LastLifeDependencies.insert(cededDeps.begin(),
-                                                      cededDeps.end());
-                    } else {
-                        std::string selfVar = mapParamToArg("self");
-                        if (!selfVar.empty()) {
-                            if (argInfo) {
-                                if (!argInfo->BorrowedFrom.empty())
-                                    m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
-                                if (!argInfo->LifeDependencySet.empty())
-                                    m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
-                                                                  argInfo->LifeDependencySet.end());
-                            }
-                            m_LastLifeDependencies.insert(selfVar);
-                        }
-                    }
-                }
-                for (size_t i = 1; i < FD->Args.size(); ++i) {
-                    Expr *argExpr = i - 1 < Met->Args.size() ? Met->Args[i - 1].get() : nullptr;
-                    if (!argExpr)
-                        continue;
-                    const bool isCededArg =
-                        FD->Args[i].IsCeded ||
-                        dynamic_cast<CedeExpr *>(argExpr) != nullptr;
-                    auto argType = argExpr->ResolvedType;
-                    SymbolInfo *argInfo = nullptr;
-                    Expr *base = argExpr;
-                    while (base) {
-                        if (auto *c = dynamic_cast<CedeExpr *>(base)) { base = c->Value.get(); continue; }
-                        if (auto *cast = dynamic_cast<CastExpr *>(base)) { base = cast->Expression.get(); continue; }
-                        if (auto *unsafe = dynamic_cast<UnsafeExpr *>(base)) { base = unsafe->Expression.get(); continue; }
-                        if (auto *mem = dynamic_cast<MemberExpr *>(base)) { base = mem->Object.get(); continue; }
-                        break;
-                    }
-                    if (auto *var = dynamic_cast<VariableExpr *>(base)) {
-                        CurrentScope->findSymbol(var->Name, argInfo);
-                        if (!argType && argInfo) argType = argInfo->TypeObj;
-                    }
-                    if (argType && (argType->isInteger() || argType->isFloatingPoint() ||
-                                   argType->isBoolean() || argType->isUnit()))
-                        continue;
-                    if (isCededArg) {
-                        if (argInfo) {
-                            if (!argInfo->BorrowedFrom.empty())
-                                m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
-                            if (!argInfo->LifeDependencySet.empty())
-                                m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
-                                                              argInfo->LifeDependencySet.end());
-                            for (const auto &pair : argInfo->FieldDependencySet) {
-                                m_LastLifeDependencies.insert(pair.second.begin(),
-                                                              pair.second.end());
-                            }
-                        }
-                        std::set<std::string> cededDeps;
-                        bool hasUnknownCededSource = false;
-                        collectConsumingExpressionDependencies(
-                            argExpr, cededDeps, hasUnknownCededSource, true);
-                        m_LastLifeDependencies.insert(cededDeps.begin(),
-                                                      cededDeps.end());
-                        continue;
-                    }
-                    std::string argVar = mapParamToArg(FD->Args[i].Name);
-                    if (!argVar.empty()) {
-                        if (argInfo) {
-                            if (!argInfo->BorrowedFrom.empty())
-                                m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
-                            if (!argInfo->LifeDependencySet.empty())
-                                m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
-                                                              argInfo->LifeDependencySet.end());
-                        }
-                        m_LastLifeDependencies.insert(argVar);
-                    }
-                }
-            }
-
-            for (const auto &pair : FD->MemberDependencies) {
-              if (!returnTypeHasMember(FD, pair.first))
-                continue;
-              for (const auto &dep : pair.second) {
-                std::string argVar = mapParamToArg(dep);
-                if (argVar.empty())
-                  continue;
-                m_LastFieldDependencies[pair.first].insert(argVar);
-                recordDecision(
-                    Met, SemanticRuleID::EffMember001,
-                    SemanticOperation::MemberDependency,
-                    SemanticDecision::Allow,
-                    SemanticReason::InterfaceContractApplied,
-                    pair.first + "<-" + argVar, dep, FD->Loc);
-              }
-            }
-        }
+        if (FD)
+          applyMethodDependencies(Met, FD, retType);
 
         if (FD && FD->Effect == EffectKind::Async) {
             markExplicitCedeStage0RouteValidationComplete(Met);
@@ -8141,6 +7843,308 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
   }
 
   return toka::Type::fromString("unknown");
+}
+
+void Sema::applyMethodDependencies(MethodCallExpr *Met, FunctionDecl *FD,
+                                   const std::shared_ptr<Type> &retType) {
+  bool hasExplicitDeps = !FD->LifeDependencies.empty();
+
+  auto mapParamToArg = [&](const std::string &paramName) -> std::string {
+     const std::string normalized =
+         Type::stripMorphology(paramName);
+     for (size_t i = 0; i < FD->Args.size(); ++i) {
+        const std::string argumentName =
+            Type::stripMorphology(FD->Args[i].Name);
+        if (normalized != argumentName &&
+            !(normalized.size() > argumentName.size() &&
+              normalized.compare(0, argumentName.size(),
+                                 argumentName) == 0 &&
+              normalized[argumentName.size()] == '.'))
+          continue;
+
+        Expr *argument = i == 0 ? Met->Object.get()
+                                : (i - 1 < Met->Args.size()
+                                       ? Met->Args[i - 1].get()
+                                       : nullptr);
+        std::string path = getDependencyPathString(argument);
+        if (path.empty())
+          return "";
+        if (normalized.size() > argumentName.size())
+          path += normalized.substr(argumentName.size());
+        return path;
+     }
+     return "";
+  };
+
+  if (hasExplicitDeps) {
+      for (const auto &dep : FD->LifeDependencies) {
+         std::string argVar = mapParamToArg(dep);
+         Expr *structuralArg = Met->Object.get();
+         size_t matchedParamIdx = 0;
+         for (size_t i = 0; i < FD->Args.size(); ++i) {
+           const std::string argumentName =
+               Type::stripMorphology(FD->Args[i].Name);
+           const std::string normalized =
+               Type::stripMorphology(dep);
+           if (normalized == argumentName ||
+               (normalized.size() > argumentName.size() &&
+                normalized.compare(0, argumentName.size(),
+                                   argumentName) == 0 &&
+                normalized[argumentName.size()] == '.')) {
+             matchedParamIdx = i;
+             if (i > 0 && i - 1 < Met->Args.size())
+               structuralArg = Met->Args[i - 1].get();
+             break;
+           }
+         }
+         const bool isCededArg =
+             (matchedParamIdx < FD->Args.size() &&
+              FD->Args[matchedParamIdx].IsCeded) ||
+             dynamic_cast<CedeExpr *>(structuralArg) != nullptr;
+         if (argVar.empty() && !isCededArg)
+           continue;
+
+         bool isExpressionDependency =
+             getPathString(structuralArg).empty();
+
+         bool isCurrentFunctionParam = false;
+         if (CurrentFunction && !argVar.empty()) {
+           std::string baseArg = argVar;
+           size_t dotPos = baseArg.find('.');
+           if (dotPos != std::string::npos)
+             baseArg = baseArg.substr(0, dotPos);
+           for (const auto &arg : CurrentFunction->Args) {
+             if (arg.Name == baseArg) {
+               isCurrentFunctionParam = true;
+               break;
+             }
+           }
+         }
+
+         SymbolInfo *argInfo = nullptr;
+         std::shared_ptr<toka::Type> argResolvedType =
+             structuralArg ? structuralArg->ResolvedType : nullptr;
+         bool contributedDeps = false;
+
+         Expr *unwrappedArg = structuralArg;
+         while (unwrappedArg) {
+           if (auto *c = dynamic_cast<CedeExpr *>(unwrappedArg)) {
+             unwrappedArg = c->Value.get();
+             continue;
+           }
+           if (auto *cast = dynamic_cast<CastExpr *>(unwrappedArg)) {
+             unwrappedArg = cast->Expression.get();
+             continue;
+           }
+           if (auto *unsafe = dynamic_cast<UnsafeExpr *>(unwrappedArg)) {
+             unwrappedArg = unsafe->Expression.get();
+             continue;
+           }
+           break;
+         }
+         if (auto *var = dynamic_cast<VariableExpr *>(unwrappedArg)) {
+           if (CurrentScope->findSymbol(var->Name, argInfo)) {
+             if (!argResolvedType)
+               argResolvedType = argInfo->TypeObj;
+           }
+         }
+
+         if (argInfo) {
+           if (!argInfo->BorrowedFrom.empty()) {
+             m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
+             if (FD->Effect == EffectKind::Async)
+               m_LastTaskResultDependencies.insert(argInfo->BorrowedFrom);
+             contributedDeps = true;
+           }
+           if (!argInfo->LifeDependencySet.empty()) {
+             m_LastLifeDependencies.insert(
+                 argInfo->LifeDependencySet.begin(),
+                 argInfo->LifeDependencySet.end());
+             if (FD->Effect == EffectKind::Async)
+               m_LastTaskResultDependencies.insert(
+                   argInfo->LifeDependencySet.begin(),
+                   argInfo->LifeDependencySet.end());
+             contributedDeps = true;
+           }
+           if (isCededArg && !argInfo->FieldDependencySet.empty()) {
+             for (const auto &pair : argInfo->FieldDependencySet) {
+               m_LastLifeDependencies.insert(
+                   pair.second.begin(), pair.second.end());
+               if (FD->Effect == EffectKind::Async)
+                 m_LastTaskResultDependencies.insert(
+                     pair.second.begin(), pair.second.end());
+               contributedDeps = true;
+             }
+           }
+         }
+         if (isCededArg && structuralArg) {
+           std::set<std::string> cededDeps;
+           bool hasUnknownCededSource = false;
+           collectConsumingExpressionDependencies(
+               structuralArg, cededDeps, hasUnknownCededSource, true);
+           if (!cededDeps.empty()) {
+             m_LastLifeDependencies.insert(cededDeps.begin(),
+                                           cededDeps.end());
+             if (FD->Effect == EffectKind::Async)
+               m_LastTaskResultDependencies.insert(cededDeps.begin(),
+                                                   cededDeps.end());
+             contributedDeps = true;
+           }
+         }
+
+         bool isLifetimeAnchor = false;
+         if (argResolvedType) {
+           auto soul = std::dynamic_pointer_cast<ShapeType>(
+               argResolvedType->getSoulType());
+           isLifetimeAnchor = soul && soul->Decl &&
+                              soul->Decl->HasExplicitDrop &&
+                              retType &&
+                              resolveType(retType)->isReference();
+         }
+         if (!isCededArg && !argVar.empty() &&
+             (isExpressionDependency || isCurrentFunctionParam ||
+              !contributedDeps || isLifetimeAnchor)) {
+           m_LastLifeDependencies.insert(argVar);
+           if (FD->Effect == EffectKind::Async)
+             m_LastTaskResultDependencies.insert(argVar);
+         }
+         if (FD->Effect == EffectKind::Async)
+           m_HasTaskResultDependencies = true;
+         recordDecision(
+             Met, FD->Effect == EffectKind::Async
+                      ? SemanticRuleID::AsyncSuspend001
+                      : SemanticRuleID::EffRet001,
+             SemanticOperation::EscapingDependency,
+             SemanticDecision::Allow,
+             SemanticReason::InterfaceContractApplied,
+             argVar.empty() ? dep : argVar, dep,
+             FD->Loc);
+      }
+  }
+  if (FD->Effect == EffectKind::Async) {
+      if (!hasExplicitDeps) {
+          m_LastTaskResultDependencies.clear();
+          m_HasTaskResultDependencies = true;
+      }
+      if (!FD->Args.empty() && Met->Object) {
+          SymbolInfo *argInfo = nullptr;
+          Expr *base = Met->Object.get();
+          while (base) {
+              if (auto *c = dynamic_cast<CedeExpr *>(base)) { base = c->Value.get(); continue; }
+              if (auto *cast = dynamic_cast<CastExpr *>(base)) { base = cast->Expression.get(); continue; }
+              if (auto *unsafe = dynamic_cast<UnsafeExpr *>(base)) { base = unsafe->Expression.get(); continue; }
+              if (auto *mem = dynamic_cast<MemberExpr *>(base)) { base = mem->Object.get(); continue; }
+              break;
+          }
+          if (auto *var = dynamic_cast<VariableExpr *>(base)) {
+              CurrentScope->findSymbol(var->Name, argInfo);
+          }
+          if (FD->Args[0].IsCeded) {
+              if (argInfo) {
+                  if (!argInfo->BorrowedFrom.empty())
+                      m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
+                  if (!argInfo->LifeDependencySet.empty())
+                      m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
+                                                    argInfo->LifeDependencySet.end());
+                  for (const auto &pair : argInfo->FieldDependencySet) {
+                      m_LastLifeDependencies.insert(pair.second.begin(),
+                                                    pair.second.end());
+                  }
+              }
+              std::set<std::string> cededDeps;
+              bool hasUnknownCededSource = false;
+              collectConsumingExpressionDependencies(
+                  Met->Object.get(), cededDeps, hasUnknownCededSource, true);
+              m_LastLifeDependencies.insert(cededDeps.begin(),
+                                            cededDeps.end());
+          } else {
+              std::string selfVar = mapParamToArg("self");
+              if (!selfVar.empty()) {
+                  if (argInfo) {
+                      if (!argInfo->BorrowedFrom.empty())
+                          m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
+                      if (!argInfo->LifeDependencySet.empty())
+                          m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
+                                                        argInfo->LifeDependencySet.end());
+                  }
+                  m_LastLifeDependencies.insert(selfVar);
+              }
+          }
+      }
+      for (size_t i = 1; i < FD->Args.size(); ++i) {
+          Expr *argExpr = i - 1 < Met->Args.size() ? Met->Args[i - 1].get() : nullptr;
+          if (!argExpr)
+              continue;
+          const bool isCededArg =
+              FD->Args[i].IsCeded ||
+              dynamic_cast<CedeExpr *>(argExpr) != nullptr;
+          auto argType = argExpr->ResolvedType;
+          SymbolInfo *argInfo = nullptr;
+          Expr *base = argExpr;
+          while (base) {
+              if (auto *c = dynamic_cast<CedeExpr *>(base)) { base = c->Value.get(); continue; }
+              if (auto *cast = dynamic_cast<CastExpr *>(base)) { base = cast->Expression.get(); continue; }
+              if (auto *unsafe = dynamic_cast<UnsafeExpr *>(base)) { base = unsafe->Expression.get(); continue; }
+              if (auto *mem = dynamic_cast<MemberExpr *>(base)) { base = mem->Object.get(); continue; }
+              break;
+          }
+          if (auto *var = dynamic_cast<VariableExpr *>(base)) {
+              CurrentScope->findSymbol(var->Name, argInfo);
+              if (!argType && argInfo) argType = argInfo->TypeObj;
+          }
+          if (argType && (argType->isInteger() || argType->isFloatingPoint() ||
+                         argType->isBoolean() || argType->isUnit()))
+              continue;
+          if (isCededArg) {
+              if (argInfo) {
+                  if (!argInfo->BorrowedFrom.empty())
+                      m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
+                  if (!argInfo->LifeDependencySet.empty())
+                      m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
+                                                    argInfo->LifeDependencySet.end());
+                  for (const auto &pair : argInfo->FieldDependencySet) {
+                      m_LastLifeDependencies.insert(pair.second.begin(),
+                                                    pair.second.end());
+                  }
+              }
+              std::set<std::string> cededDeps;
+              bool hasUnknownCededSource = false;
+              collectConsumingExpressionDependencies(
+                  argExpr, cededDeps, hasUnknownCededSource, true);
+              m_LastLifeDependencies.insert(cededDeps.begin(),
+                                            cededDeps.end());
+              continue;
+          }
+          std::string argVar = mapParamToArg(FD->Args[i].Name);
+          if (!argVar.empty()) {
+              if (argInfo) {
+                  if (!argInfo->BorrowedFrom.empty())
+                      m_LastLifeDependencies.insert(argInfo->BorrowedFrom);
+                  if (!argInfo->LifeDependencySet.empty())
+                      m_LastLifeDependencies.insert(argInfo->LifeDependencySet.begin(),
+                                                    argInfo->LifeDependencySet.end());
+              }
+              m_LastLifeDependencies.insert(argVar);
+          }
+      }
+  }
+
+  for (const auto &pair : FD->MemberDependencies) {
+    if (!returnTypeHasMember(FD, pair.first))
+      continue;
+    for (const auto &dep : pair.second) {
+      std::string argVar = mapParamToArg(dep);
+      if (argVar.empty())
+        continue;
+      m_LastFieldDependencies[pair.first].insert(argVar);
+      recordDecision(
+          Met, SemanticRuleID::EffMember001,
+          SemanticOperation::MemberDependency,
+          SemanticDecision::Allow,
+          SemanticReason::InterfaceContractApplied,
+          pair.first + "<-" + argVar, dep, FD->Loc);
+    }
+  }
 }
 
 } // namespace toka

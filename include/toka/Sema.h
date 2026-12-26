@@ -1528,6 +1528,8 @@ private:
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
   void checkDynTraitApplications(Module &M);
+  void applyMethodDependencies(MethodCallExpr *Met, FunctionDecl *FD,
+                               const std::shared_ptr<Type> &retType);
   bool methodArgumentCompatible(const std::shared_ptr<Type> &formal,
                                 const std::shared_ptr<Type> &actual);
   static bool isStage1ConcreteMethodParameter(const FunctionDecl::Arg &arg);
