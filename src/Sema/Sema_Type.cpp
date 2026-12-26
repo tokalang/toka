@@ -1630,6 +1630,25 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
       return false;
   }
 
+  // A specialized associated type retains its nominal alias declaration.
+  // Match a regular local use against that declaration, never its layout.
+  if (auto target = std::dynamic_pointer_cast<ShapeType>(T)) {
+    auto source = std::dynamic_pointer_cast<ShapeType>(S);
+    if (source && (target->NominalAlias || source->NominalAlias)) {
+      auto identity = [&](const std::shared_ptr<ShapeType> &type) {
+        if (type->NominalAlias)
+          return type->canonicalIdentity();
+        auto alias = TypeAliasMap.find(type->Name);
+        if (alias == TypeAliasMap.end() || !alias->second.IsStrong)
+          return type->canonicalIdentity();
+        auto exact = std::make_shared<ShapeType>(*type);
+        exact->NominalAlias = alias->second.Declaration;
+        return exact->canonicalIdentity();
+      };
+      return identity(target) == identity(source);
+    }
+  }
+
   // Identity: For strong aliases, this is the final authority.
   if (T->equals(*S))
     return true;
@@ -1734,8 +1753,12 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
     }
   }
 
-  if (auto *dyn = dynamic_cast<DynTraitType *>(T.get()))
-    return hasOrdinaryDynImpl(*dyn, S);
+  if (auto *dyn = dynamic_cast<DynTraitType *>(T.get())) {
+    if (auto *forward = dynamic_cast<DynTraitType *>(S.get()))
+      return dyn->Trait.Declaration && forward->Trait.Declaration &&
+             dyn->schemaIdentity() == forward->schemaIdentity();
+    return matchDynImpl(*dyn, S) != nullptr;
+  }
 
   auto primT = std::dynamic_pointer_cast<toka::PrimitiveType>(T);
   auto primS = std::dynamic_pointer_cast<toka::PrimitiveType>(S);

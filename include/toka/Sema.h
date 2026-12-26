@@ -1528,6 +1528,13 @@ private:
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
   void checkDynTraitApplications(Module &M);
+  std::map<std::pair<std::string, std::string>, ImplDecl *> m_DynImpls;
+  void indexDynImpl(const TraitDecl *trait, const std::shared_ptr<Type> &owner,
+                    ImplDecl *impl);
+  const ImplDecl *matchDynImpl(const DynTraitType &target,
+                              const std::shared_ptr<Type> &source);
+  std::shared_ptr<FunctionDecl> specializeDynMethod(
+      const DynTraitType &view, const FunctionDecl &method);
   void applyMethodDependencies(MethodCallExpr *Met, FunctionDecl *FD,
                                const std::shared_ptr<Type> &retType);
   bool methodArgumentCompatible(const std::shared_ptr<Type> &formal,

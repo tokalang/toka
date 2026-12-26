@@ -205,6 +205,63 @@ void Sema::checkDynTraitApplications(Module &M) {
   }
 }
 
+namespace {
+std::string dynOwnerKey(const std::shared_ptr<Type> &type) {
+  auto owner = type->withAttributes(false, false);
+  owner->IsCede = owner->IsBlocked = false;
+  return owner->canonicalIdentity();
+}
+} // namespace
+
+void Sema::indexDynImpl(const TraitDecl *trait, const std::shared_ptr<Type> &owner,
+                        ImplDecl *impl) {
+  if (trait && !trait->DefinitionId.empty() && owner &&
+      trait->GenericParams.empty() && impl->GenericParams.empty())
+    m_DynImpls[{trait->DefinitionId, dynOwnerKey(owner)}] = impl;
+}
+
+const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
+                                    const std::shared_ptr<Type> &source) {
+  const auto &ref = target.Trait;
+  if (!ref.Declaration || !source)
+    return nullptr;
+  auto owner = source;
+  while (owner && owner->isPointer())
+    owner = owner->getPointeeType();
+  if (!owner || owner->isUnknown())
+    return nullptr;
+  const auto ownerKey = dynOwnerKey(owner);
+  auto found = m_DynImpls.find({ref.Declaration->DefinitionId, ownerKey});
+  if (found == m_DynImpls.end())
+    return nullptr;
+  for (const auto &bound : ref.Declaration->SelfTraitBounds) {
+    auto *base = findVisibleTraitDecl(bound, ref.Declaration->Loc);
+    if (!base)
+      return nullptr;
+    if (!m_DynImpls.count({base->DefinitionId, ownerKey}) &&
+        !(base->Name == "Send" && owner->isSend(this)) &&
+        !(base->Name == "Sync" && owner->isSync(this)))
+      return nullptr;
+  }
+  const auto *impl = found->second;
+  for (const auto &binding : ref.Bindings) {
+    auto item = std::find_if(impl->AssociatedTypes.begin(), impl->AssociatedTypes.end(),
+        [&](const auto &assoc) { return assoc.Name == binding.Name; });
+    if (item == impl->AssociatedTypes.end() || item->IsPer)
+      return nullptr;
+    auto syntax = item->TypeSyntax;
+    if (item->ResolvedType)
+      syntax = item->ResolvedType->toSyntax(item->Loc, item->Loc);
+    auto *scope = getLexicalModule(item->Loc);
+    auto exact = bindGenericSourceTypeSyntax(syntax, {},
+        scope ? scope->SourceModule : nullptr, true);
+    if (!exact || Type::fromSyntax(exact)->canonicalIdentity() !=
+                      binding.Value->canonicalIdentity())
+      return nullptr;
+  }
+  return impl;
+}
+
 // The read-only return transfer planner and normal coercion must agree.
 // Only use an already resolved declaration and an existing implementation.
 bool Sema::hasOrdinaryDynImpl(const DynTraitType &target,
@@ -215,8 +272,7 @@ bool Sema::hasOrdinaryDynImpl(const DynTraitType &target,
   auto inner = source;
   while (inner && inner->isPointer())
     inner = inner->getPointeeType();
-  return inner && (inner->isShape() || inner->typeKind == Type::Primitive) &&
-         ImplMap.count(inner->getSoulName() + "@" + ref.Declaration->Name);
+  return inner && m_DynImpls.count({ref.Declaration->DefinitionId, dynOwnerKey(inner)});
 }
 
 // Type formation only. A complete schema does not authorize dispatch.
@@ -285,6 +341,52 @@ std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
     resolved.Bindings.back().Value = Type::fromSyntax(bound);
   }
   return result;
+}
+
+std::shared_ptr<FunctionDecl> Sema::specializeDynMethod(
+    const DynTraitType &view, const FunctionDecl &method) {
+  std::map<std::string, TypeSyntaxPtr> bindings;
+  std::set<std::string> names;
+  for (const auto &item : view.Trait.Bindings) {
+    names.insert(item.Name);
+    bindings[item.Name] = item.Value->toSyntax(item.TypeBegin, item.TypeEnd);
+  }
+  auto *scope = getDeclOwnerScope(view.Trait.Declaration);
+  auto specialize = [&](const TypeSyntaxPtr &syntax) -> TypeSyntaxPtr {
+    if (!syntax || bindings.empty())
+      return syntax;
+    auto bound = bindGenericSourceTypeSyntax(
+        syntax, names, scope ? scope->SourceModule : nullptr);
+    return bound ? bound->substitute(bindings) : nullptr;
+  };
+  std::vector<FunctionDecl::Arg> args;
+  for (const auto &formal : method.Args) {
+    auto arg = formal.clone();
+    if (args.empty()) {
+      arg.ResolvedType = view.withAttributes(formal.IsValueMutable, false);
+    } else {
+      arg.TypeSyntax = specialize(formal.TypeSyntax);
+      if (arg.TypeSyntax)
+        arg.Type = arg.TypeSyntax->toCanonicalString();
+      arg.ResolvedType = resolveType(synthesizePhysicalTypeObject(arg, false));
+    }
+    args.push_back(std::move(arg));
+  }
+  auto signature = std::make_shared<FunctionDecl>(
+      method.IsPub, method.Name, std::move(args), nullptr, method.ReturnType);
+  signature->Loc = method.Loc;
+  signature->Vis = method.Vis;
+  signature->IsVariadic = method.IsVariadic;
+  signature->IsUnsafe = method.IsUnsafe;
+  signature->setReturnContract(method.ReturnContract);
+  signature->ReturnTypeSyntax = specialize(method.ReturnTypeSyntax);
+  if (signature->ReturnTypeSyntax)
+    signature->ReturnType = signature->ReturnTypeSyntax->toCanonicalString();
+  signature->syncReturnContractTypeCache();
+  signature->ResolvedReturnType = resolveType(signature->ReturnTypeSyntax
+      ? Type::fromSyntax(signature->ReturnTypeSyntax)
+      : std::make_shared<UnitType>());
+  return signature;
 }
 
 bool Sema::methodArgumentCompatible(const std::shared_ptr<Type> &formal,

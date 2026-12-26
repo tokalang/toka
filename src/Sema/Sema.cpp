@@ -5243,6 +5243,7 @@ void Sema::registerImpl(ImplDecl *Impl) {
                 ? findVisibleTraitDecl(Impl->TraitName, getLoc(Impl))
                 : findTraitDecl(Impl->TraitName);
   std::string canonicalTrait = canonicalTraitName(Impl->TraitName, traitDecl);
+  indexDynImpl(traitDecl, resolvedSelfType, Impl);
   auto implOwner = DeclarationLexicalScopes.find(Impl);
   const bool qualifiedPlaceImpl =
       traitDecl && traitDecl == m_CorePlaceIteratorTrait &&
@@ -5833,6 +5834,7 @@ void Sema::declareImpl(ImplDecl *Impl) {
           ? nullptr
           : findVisibleTraitDecl(Impl->TraitName, getLoc(Impl));
   std::string canonicalTrait = canonicalTraitName(Impl->TraitName, traitDecl);
+  indexDynImpl(traitDecl, resolvedSelfType, Impl);
   auto requireSelfDependency = [&](const char *methodName) {
     for (const auto &method : Impl->Methods) {
       if (method->Name != methodName)
