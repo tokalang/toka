@@ -407,6 +407,7 @@ bool usesVoidOutsideRawPointee(const TypeSyntaxPtr &syntax,
             (!syntax->Text.empty() &&
              (syntax->Text.front() == '*' || syntax->Text.front() == '?')));
   case TypeSyntax::Kind::GenericApplication:
+  case TypeSyntax::Kind::AssociatedProjection:
     if (usesVoidOutsideRawPointee(syntax->Subject))
       return true;
     for (const auto &argument : syntax->Arguments) {
@@ -417,7 +418,6 @@ bool usesVoidOutsideRawPointee(const TypeSyntaxPtr &syntax,
     return false;
   case TypeSyntax::Kind::Array:
   case TypeSyntax::Kind::Slice:
-  case TypeSyntax::Kind::AssociatedProjection:
   case TypeSyntax::Kind::MissOutcome:
     return usesVoidOutsideRawPointee(syntax->Subject);
   case TypeSyntax::Kind::Tuple:
@@ -585,16 +585,20 @@ private:
     while (match(TokenType::At)) {
       const SourceLocation projectionBegin = syntax->Begin;
       auto trait = parseNamedApplication(false, false);
-      if (!trait || !match(TokenType::Colon) || !match(TokenType::Colon) ||
+      if (!trait || (trait->NodeKind != TypeSyntax::Kind::Named &&
+                     (trait->NodeKind != TypeSyntax::Kind::GenericApplication ||
+                      trait->Arguments.empty())) ||
+          !match(TokenType::Colon) || !match(TokenType::Colon) ||
           !isName(peek())) {
         return TypeSyntax::invalid(spelling(begin, Pos), projectionBegin,
                                    Pos ? Tokens[Pos - 1].Loc : projectionBegin);
       }
       const Token *member = take();
-      syntax = TypeSyntax::projection(std::move(syntax),
-                                      trait->toCanonicalString(),
+      const auto &name = trait->Subject ? trait->Subject->Text : trait->Text;
+      syntax = TypeSyntax::projection(std::move(syntax), name,
                                       canonicalTypeTokenText(*member),
-                                      projectionBegin, member->Loc);
+                                      projectionBegin, member->Loc,
+                                      trait->Arguments);
     }
 
     while (check(TokenType::TokenWrite) || check(TokenType::TokenNull) ||

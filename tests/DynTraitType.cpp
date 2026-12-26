@@ -46,6 +46,15 @@ pub trait @Codec {
 import a::{@Codec as First, @Codec as Again, Mark as MarkA, Token as TokenA, Token as AlsoToken}
 import b::{@Codec as Second, Mark as MarkB, Token as TokenB}
 import c::{@Codec as Third}
+trait @Source {
+    type Value
+    pub fn get(self) -> Value
+}
+shape Holder<T>(value: T)
+impl<T> Holder<T>@Source {
+    type Value = T
+    pub fn get(self) -> Value { return self.value }
+}
 alias T = u16
 alias Outer = T
 alias Byte = u8
@@ -72,6 +81,15 @@ alias Same = dyn @First<Input = (part: AlsoToken, ok: bool), Output = (AlsoToken
 alias Right = dyn @First<Input = (part: TokenB, ok: bool), Output = (TokenB,u8)>
 alias Nested<T> = dyn @First<Input = (part: [T;2], ok: bool), Output = (T,u8)>
 alias Actual = dyn @First<Input = (part: [AlsoToken;2], ok: bool), Output = (AlsoToken,u8)>
+alias Project<T> = dyn @First<Input = Holder<T>@Source::Value, Output = [T;4]>
+alias Specific = dyn @First<Input = Holder<u8>@Source::Value, Output = [u8;4]>
+alias ProjectA = dyn @First<Input = Holder<TokenA>@First::Input, Output = u8>
+alias ProjectAgain = dyn @First<Input = Holder<AlsoToken>@Again::Input, Output = u8>
+alias DifferentSubject = dyn @First<Input = Holder<TokenB>@First::Input, Output = u8>
+alias DifferentTrait = dyn @First<Input = Holder<TokenA>@Second::Input, Output = u8>
+alias DifferentMember = dyn @First<Input = Holder<TokenA>@First::Output, Output = u8>
+alias NestedProjection<T> = dyn @First<Input = fn(T)->(part: Holder<T>@Source::Value,ok: bool), Output = [T;4]>
+alias NestedSpecific = dyn @First<Input = fn(u8)->(part: Holder<u8>@Source::Value,ok: bool), Output = [u8;4]>
 )");
   CHECK(!DiagnosticEngine::hasErrors());
   for (auto &import : consumer->Imports)
@@ -83,7 +101,7 @@ alias Actual = dyn @First<Input = (part: [AlsoToken;2], ok: bool), Output = (Als
   for (auto *module : {a.get(), b.get(), c.get(), consumer.get()})
     sema.declareGlobals(*module);
   CHECK(!DiagnosticEngine::hasErrors());
-  CHECK(consumer->DynTraitApplications.size() == 21);
+  CHECK(consumer->DynTraitApplications.size() == 30);
   auto schema = [&](size_t index) {
     auto syntax = consumer->DynTraitApplications.at(index);
     return std::dynamic_pointer_cast<DynTraitType>(
@@ -144,7 +162,7 @@ alias Actual = dyn @First<Input = (part: [AlsoToken;2], ok: bool), Output = (Als
 
   // Anonymous records and tuples have structural children even when carried
   // by a ShapeType. A printed import alias cannot stand in for its owner.
-  for (auto index : {12, 14}) {
+  for (auto index : {12, 14, 21, 28}) {
     auto substituted = schema(index)->substitute({{"T", byte}});
     auto concrete = schema(index + 1);
     CHECK(substituted->equals(*concrete));
@@ -152,6 +170,20 @@ alias Actual = dyn @First<Input = (part: [AlsoToken;2], ok: bool), Output = (Als
     CHECK(substituted->canonicalIdentity() == concrete->canonicalIdentity());
     CHECK(substituted->equals(*Type::fromSyntax(substituted->toSyntax())));
   }
+  auto projected = std::dynamic_pointer_cast<ShapeType>(
+      schema(21)->Trait.Bindings[0].Value);
+  CHECK(projected && projected->SourceSyntax &&
+        projected->SourceSyntax->ProjectionDeclaration == consumer->Traits[0].get());
+  auto projection = schema(23);
+  CHECK(projection->equals(*schema(24)));
+  CHECK(projection->getMangledName() == schema(24)->getMangledName());
+  for (auto index : {25, 26, 27}) {
+    CHECK(!projection->equals(*schema(index)));
+    CHECK(projection->schemaIdentity() != schema(index)->schemaIdentity());
+  }
+  CHECK(projection->equals(*Type::fromSyntax(projection->toSyntax())));
+  CHECK(projection->equals(*sema.resolveType(Type::fromSyntax(projection->toSyntax()))));
+
   auto left = schema(16), same = schema(17), right = schema(18);
   CHECK(left->equals(*same));
   CHECK(left->schemaIdentity() == same->schemaIdentity());

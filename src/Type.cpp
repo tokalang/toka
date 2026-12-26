@@ -54,7 +54,8 @@ void appendIdentityPart(std::string &out, const char *tag,
 bool hasStructuralChildren(const ShapeType &shape) {
   return !shape.Decl && shape.SourceSyntax &&
          (shape.SourceSyntax->NodeKind == TypeSyntax::Kind::Tuple ||
-          shape.SourceSyntax->NodeKind == TypeSyntax::Kind::AnonymousRecord);
+          shape.SourceSyntax->NodeKind == TypeSyntax::Kind::AnonymousRecord ||
+          shape.SourceSyntax->NodeKind == TypeSyntax::Kind::AssociatedProjection);
 }
 
 std::string shapeDeclIdentity(const ShapeDecl *decl) {
@@ -132,13 +133,28 @@ std::string Type::canonicalIdentity() const {
   } else if (auto shape = dynamic_cast<const ShapeType *>(this)) {
     if (hasStructuralChildren(*shape)) {
       const auto &syntax = *shape->SourceSyntax;
-      appendIdentityPart(result, "aggregate",
-                         syntax.NodeKind == TypeSyntax::Kind::Tuple ? "tuple" : "record");
-      for (const auto &element : syntax.Elements)
-        appendIdentityPart(result, "element", fromSyntax(element)->canonicalIdentity());
-      for (const auto &field : syntax.Fields) {
-        appendIdentityPart(result, "field", field.Name);
-        appendIdentityPart(result, "type", fromSyntax(field.Type)->canonicalIdentity());
+      if (syntax.NodeKind == TypeSyntax::Kind::AssociatedProjection) {
+        appendIdentityPart(result, "subject", fromSyntax(syntax.Subject)->canonicalIdentity());
+        if (syntax.ProjectionDeclaration)
+          appendIdentityPart(result, "trait", syntax.ProjectionDeclaration->DefinitionId);
+        else
+          appendIdentityPart(result, "unresolved-trait", syntax.Text);
+        for (const auto &arg : syntax.Arguments) {
+          if (arg.ArgumentKind == TypeArgumentSyntax::Kind::Constant)
+            appendIdentityPart(result, "constant", arg.ConstantText);
+          else
+            appendIdentityPart(result, "argument", fromSyntax(arg.Type)->canonicalIdentity());
+        }
+        appendIdentityPart(result, "member", syntax.MemberName);
+      } else {
+        appendIdentityPart(result, "aggregate",
+                           syntax.NodeKind == TypeSyntax::Kind::Tuple ? "tuple" : "record");
+        for (const auto &element : syntax.Elements)
+          appendIdentityPart(result, "element", fromSyntax(element)->canonicalIdentity());
+        for (const auto &field : syntax.Fields) {
+          appendIdentityPart(result, "field", field.Name);
+          appendIdentityPart(result, "type", fromSyntax(field.Type)->canonicalIdentity());
+        }
       }
     } else if (shape->NominalAlias)
       appendIdentityPart(result, "nominal-alias", shape->NominalAlias->DefinitionId);

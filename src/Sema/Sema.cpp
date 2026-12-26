@@ -3107,7 +3107,7 @@ Sema::resolveAssociatedTypeProjection(const TypeSyntaxPtr &syntax,
     }
   }
 
-  std::string exactTrait = syntax->Text;
+  std::string exactTrait = syntax->projectionTraitSpelling();
   if (!exactTrait.empty() && exactTrait.front() == '@')
     exactTrait.erase(exactTrait.begin());
   if (TraitDecl *trait = findVisibleTraitDecl(exactTrait, syntax->Begin))
@@ -8983,7 +8983,8 @@ Sema::GenericFunctionInstantiationResult Sema::instantiateGenericFunction(
       return;
     }
     if (syntax->NodeKind == TypeSyntax::Kind::AssociatedProjection &&
-        syntax->Text == "Callable" && syntax->MemberName == "Output" &&
+        syntax->Arguments.empty() && syntax->Text == "Callable" &&
+        syntax->MemberName == "Output" &&
         syntax->Subject &&
         syntax->Subject->NodeKind == TypeSyntax::Kind::Named) {
       auto replacement = substMap.find(syntax->Subject->Text);

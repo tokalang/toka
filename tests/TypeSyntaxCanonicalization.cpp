@@ -185,7 +185,7 @@ int main() {
       {"Readable", loc(89), {{"", {}, {}, i32, loc(98), loc(101)}}},
       loc(84), loc(101));
   const auto projection = TypeSyntax::projection(
-      generic, "Readable<i32>", "Item", loc(98), loc(118));
+      generic, "Readable", "Item", loc(98), loc(118), {TypeArgumentSyntax::type(i32)});
   const auto writableProjection = TypeSyntax::morphology(
       "#", projection, loc(98), loc(119), true);
   passed &= expectCanonical("function", function,
@@ -193,6 +193,9 @@ int main() {
   passed &= expectCanonical("dyn trait", dynTrait, "dyn @Readable<i32>");
   passed &= expectCanonical("associated projection", projection,
                             "Buffer<i32,N_>@Readable<i32>::Item");
+  passed &= expectCanonical("projection substitution",
+                            projection->substitute({{"i32", named("u64")}}),
+                            "Buffer<u64,N_>@Readable<u64>::Item");
   passed &= expectCanonical("morphic associated projection", writableProjection,
                             "Buffer<i32,N_>@Readable<i32>::Item#");
 

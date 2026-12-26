@@ -103,13 +103,15 @@ struct TypeSyntax final {
   SourceLocation End;
 
   // Named: name. Morphology: prefix. Function: "fn" or "dyn fn".
-  // AssociatedProjection: trait spelling.
+  // AssociatedProjection: trait identifier, with arguments in Arguments.
   // Invalid: recovered source spelling.
   std::string Text;
   // Sema-owned lexical nominal binding. It prevents a concrete alias target
   // from being captured by a same-spelled generic binder. Not serialized.
   ShapeDecl *NominalDeclaration = nullptr;
   const TypeAliasDecl *NominalAlias = nullptr;
+  // Projection owner resolved at the use site. Never serialized.
+  const TraitDecl *ProjectionDeclaration = nullptr;
   // AssociatedProjection's final associated type name.
   std::string MemberName;
   // A namespace/variant path following a generic application (for example
@@ -235,11 +237,13 @@ struct TypeSyntax final {
 
   static TypeSyntaxPtr projection(TypeSyntaxPtr subject, std::string trait,
                                   std::string member, SourceLocation begin,
-                                  SourceLocation end) {
+                                  SourceLocation end,
+                                  std::vector<TypeArgumentSyntax> arguments = {}) {
     auto result = std::make_shared<TypeSyntax>();
     result->NodeKind = Kind::AssociatedProjection;
     result->Subject = std::move(subject);
     result->Text = std::move(trait);
+    result->Arguments = std::move(arguments);
     result->MemberName = std::move(member);
     result->Begin = begin;
     result->End = end;
@@ -270,6 +274,20 @@ struct TypeSyntax final {
     return result;
   }
 
+  std::string canonicalArguments() const {
+    std::string result = "<";
+    for (size_t i = 0; i < Arguments.size(); ++i) {
+      if (i)
+        result += ",";
+      result += Arguments[i].toCanonicalString();
+    }
+    return result + ">";
+  }
+
+  std::string projectionTraitSpelling() const {
+    return Arguments.empty() ? Text : Text + canonicalArguments();
+  }
+
   std::string toCanonicalString() const {
     switch (NodeKind) {
     case Kind::Invalid:
@@ -290,16 +308,9 @@ struct TypeSyntax final {
       }
       return result + ">";
     }
-    case Kind::GenericApplication: {
-      std::string result = Subject ? Subject->toCanonicalString() : "";
-      result += "<";
-      for (size_t i = 0; i < Arguments.size(); ++i) {
-        if (i != 0)
-          result += ",";
-        result += Arguments[i].toCanonicalString();
-      }
-      return result + ">" + PathSuffix;
-    }
+    case Kind::GenericApplication:
+      return (Subject ? Subject->toCanonicalString() : "") +
+             canonicalArguments() + PathSuffix;
     case Kind::Array:
       return "[" + (Subject ? Subject->toCanonicalString() : "") + ";" +
              ExtentArgument.toCanonicalString() + "]";
@@ -342,8 +353,8 @@ struct TypeSyntax final {
       return result;
     }
     case Kind::AssociatedProjection:
-      return (Subject ? Subject->toCanonicalString() : "") + "@" + Text +
-             "::" + MemberName;
+      return (Subject ? Subject->toCanonicalString() : "") + "@" +
+             projectionTraitSpelling() + "::" + MemberName;
     case Kind::Morphology:
       if (IsPostfix)
         return (Subject ? Subject->toCanonicalString() : "") + Text;

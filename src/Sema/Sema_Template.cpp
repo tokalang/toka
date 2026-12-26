@@ -63,7 +63,8 @@ static TypeSyntaxPtr substituteTypeSyntax(
   // `F@Callable::Output` must lower before F is substituted by a function
   // type, otherwise the projection would bind to the function spelling.
   if (input->NodeKind == TypeSyntax::Kind::AssociatedProjection &&
-      input->Text == "Callable" && input->MemberName == "Output" &&
+      input->Arguments.empty() && input->Text == "Callable" &&
+      input->MemberName == "Output" &&
       input->Subject && input->Subject->NodeKind == TypeSyntax::Kind::Named) {
     auto it = replacements.find(input->Subject->Text);
     if (it != replacements.end()) {

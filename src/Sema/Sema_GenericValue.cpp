@@ -30,6 +30,9 @@ TypeSyntaxPtr Sema::bindGenericSourceTypeSyntax(
     if (!input) return nullptr;
     if (input->NominalDeclaration || input->NominalAlias) return input;
     auto result = std::make_shared<TypeSyntax>(*input);
+    if (bindNominalAliases && input->NodeKind == TypeSyntax::Kind::AssociatedProjection &&
+        !input->ProjectionDeclaration)
+      result->ProjectionDeclaration = findVisibleTraitDecl(input->Text, input->Begin);
     for (auto &argument : result->Arguments)
       if (argument.ArgumentKind == TypeArgumentSyntax::Kind::Type)
         argument.Type = self(self, argument.Type, module, binders);
