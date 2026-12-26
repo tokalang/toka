@@ -838,9 +838,17 @@ std::shared_ptr<Type> DynTraitType::withAttributes(bool w, bool n, bool b) const
 
 std::shared_ptr<Type> DynTraitType::substitute(
     const std::map<std::string, std::shared_ptr<Type>> &replacements) const {
+  // Only a dyn binding owns this substitution. Ordinary anonymous records
+  // keep their lexical field syntax until Sema materializes the record.
+  std::map<std::string, TypeSyntaxPtr> syntaxReplacements;
+  for (const auto &[name, value] : replacements)
+    if (value)
+      syntaxReplacements.emplace(name, value->toSyntax());
   auto result = std::make_shared<DynTraitType>(*this);
-  for (auto &binding : result->Trait.Bindings)
-    binding.Value = binding.Value->substitute(replacements);
+  for (auto &binding : result->Trait.Bindings) {
+    auto rhs = binding.Value->toSyntax(binding.TypeBegin, binding.TypeEnd);
+    binding.Value = Type::fromSyntax(rhs->substitute(syntaxReplacements));
+  }
   return result;
 }
 
@@ -1179,14 +1187,6 @@ std::shared_ptr<Type> ShapeType::substitute(const std::map<std::string, std::sha
   }
   auto st = std::dynamic_pointer_cast<ShapeType>(withAttributes(IsWritable, IsNullable, IsBlocked));
   st->VariantSuffix = VariantSuffix;
-  if (hasStructuralChildren(*this)) {
-    std::map<std::string, TypeSyntaxPtr> syntaxReplacements;
-    for (const auto &[name, value] : substMap)
-      if (value)
-        syntaxReplacements.emplace(name, value->toSyntax());
-    st->SourceSyntax = SourceSyntax->substitute(syntaxReplacements);
-    st->Name = st->SourceSyntax->toCanonicalString();
-  }
   for (auto &arg : st->GenericArgs) {
     if (arg) arg = arg->substitute(substMap);
   }
