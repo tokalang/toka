@@ -1,0 +1,9 @@
+import a::{@Measure as Left, Meter as One}
+import b::{@Measure as Right, Meter as Two}
+fn left(x: dyn @Left<Item=i32>) -> i32 { return x.first() + x.tag() }
+fn right(x: dyn @Right<Item=i32>) -> i32 { return x.first() + x.tag() }
+pub fn both() -> i32 {
+    auto a = One(n=10)
+    auto b = Two(n=20)
+    return left(a) + right(b)
+}

@@ -1,0 +1,24 @@
+import core/option::{Option}
+trait @Next {
+    type Item
+    pub fn next(self#) -> Option<Item>
+}
+shape Counter(n#:i32)
+impl Counter@Next {
+    type Item = i32
+    pub fn next(self#) -> Option<Item> {
+        self.n = self.n + 1
+        return Option<Item>::Some(self.n)
+    }
+}
+fn read(v#: dyn @Next<Item=i32>) -> Option<i32> {
+    return v#.next()
+}
+fn main() -> i32 {
+    auto x# = Counter(n=4)
+    auto y# = Counter(n=4)
+    auto a = read(x#)
+    auto b = y#.next()
+    if x.n != 5 { return 1 }
+    return a.unwrap() - b.unwrap()
+}

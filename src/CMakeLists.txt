@@ -70,6 +70,7 @@ add_executable(tokac
     CodeGen/CodeGen_Stmt.cpp
     CodeGen/CodeGen_Memory.cpp
     CodeGen/CodeGen_Decl.cpp
+    CodeGen/CodeGen_VTable.cpp
 )
 
 if(BUILD_TESTING)

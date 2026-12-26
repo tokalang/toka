@@ -43,6 +43,7 @@ impl Box@Reader {
 
 
 def cases():
+    yield "complete binding", (BASELINE / "complete_binding.tk").read_text(), ""
     yield "real call", (BASELINE / "bound_call.tk").read_text(), ""
     yield "consuming receiver", (BASELINE / "cede_receiver.tk").read_text(), "E0617"
     yield "bound return", (BASELINE / "bound_return.tk").read_text(), "E0406"
@@ -311,8 +312,8 @@ impl X@R {
 }
 """
     direct = "fn run(x: dyn @R) -> i32 { return x.get() }\n"
-    yield "free", common + direct + main, True
-    yield "free alias", common + "alias V = dyn @R\nfn run(x: V) -> i32 { return x.get() }\n" + main, False
+    yield "free", common + direct + main
+    yield "free alias", common + "alias V = dyn @R\nfn run(x: V) -> i32 { return x.get() }\n" + main
     client = """shape Client()
 impl Client {
     pub fn run(self, x: dyn @R) -> i32 { return x.get() }
@@ -320,34 +321,34 @@ impl Client {
 """
     alias = "alias V = dyn @R\n" + client.replace("dyn @R", "V")
     concrete = main.replace("return run(x)", "auto h = Client()\n    return h.run(x)")
-    yield "member", common + client + concrete, False
-    yield "member alias", common + alias + concrete, False
+    yield "member", common + client + concrete
+    yield "member alias", common + alias + concrete
     forward = """fn run(v: dyn @R) -> i32 {
     auto h = Client()
     return h.run(v)
 }
 """
-    yield "member forward", common + client + forward + main, True
-    yield "member alias forward", common + alias + forward + main, False
+    yield "member forward", common + client + forward + main
+    yield "member alias forward", common + alias + forward + main
     yield "free forward", common + direct + """fn outer(v: dyn @R) -> i32 {
     return run(v)
 }
-""" + main.replace("run(x)", "outer(x)"), False
+""" + main.replace("run(x)", "outer(x)")
     caller = """trait @Caller {
     pub fn run(self, x: dyn @R) -> i32
 }
 """
-    yield "dictionary", common + caller + """
-fn call(h: dyn @Caller, x: X) -> i32 { return h.run(x) }
-""" + MAIN, False
-    yield "dictionary forward", common + caller + client.replace("impl Client {", "impl Client@Caller {") + """
-fn outer(h: dyn @Caller, v: dyn @R) -> i32 { return h.run(v) }
+    dictionary = common + caller + client.replace("impl Client {", "impl Client@Caller {")
+    for name, formal in (("dictionary", "X"), ("dictionary forward", "dyn @R")):
+        yield name, dictionary + "fn outer(h: dyn @Caller, v: " + formal + """) -> i32 {
+    return h.run(v)
+}
 fn main() -> i32 {
     auto c = Client()
     auto x = X(val = 37)
     return outer(c, x) - 37
 }
-""", True
+"""
 
 
 def main():
@@ -361,7 +362,7 @@ def main():
     env.update(TOKA_LIB=str(ROOT / "lib"), TOKA_USE_LIB_CACHE="0")
     results = []
 
-    def check(cwd, name, source, expected, *, ordinary=False, native=False):
+    def check(cwd, name, source, expected, *, ordinary=False):
         path = cwd / "main.tk"
         path.write_text(source, encoding="utf-8")
         modes = [("--check-only",)]
@@ -375,11 +376,8 @@ def main():
             existing = set(cwd.iterdir())
             run = subprocess.run(cmd, cwd=cwd, env=env, text=True,
                                  capture_output=True, timeout=90)
-            # Even valid bound views may only be checked until lowering is ready.
             code = expected
-            emit = native and flags[0] != "--check-only"
-            if flags[0] != "--check-only" and not expected.startswith("E") and not emit:
-                code = "E0617"
+            emit = flags[0] != "--check-only" and not expected.startswith("E")
             diagnostics = json.loads(run.stdout)["diagnostics"]
             errors = [d["code"] for d in diagnostics if d["severity"] == "error"]
             codes = [d["code"] for d in diagnostics]
@@ -393,16 +391,16 @@ def main():
             results.append(dict(name=name, flags=flags, exit=run.returncode,
                                 diagnostics=diagnostics))
 
-        if native:
+        if ordinary:
             exe = cwd / ("run.exe" if os.name == "nt" else "run")
             for opt in ("-O0", "-O2"):
                 subprocess.run([str(tokac), opt, path.name, "-o", str(exe)], cwd=cwd,
                                env=env, check=True, timeout=90)
                 subprocess.run([str(exe)], cwd=cwd, env=env, check=True, timeout=30)
 
-    for name, source, native in ordinary_calls():
+    for name, source in ordinary_calls():
         with tempfile.TemporaryDirectory() as work:
-            check(Path(work), name, source, "", ordinary=True, native=native)
+            check(Path(work), name, source, "", ordinary=True)
     for name, source, expected in cases():
         with tempfile.TemporaryDirectory() as work:
             check(Path(work), name, source, expected)

@@ -1,0 +1,9 @@
+import provider::{Box, @Read as Local}
+fn get<T>(r: dyn @Local<Item=T>) -> T { return r.twice() }
+fn main() -> i32 {
+    auto b = Box<i32>(x=29)
+    auto a = Box<u8>(x=17:u8)
+    if get<u8>(a) != 17:u8 { return 1 }
+    if b.twice() != 29 { return 2 }
+    return get<i32>(b) - 29
+}

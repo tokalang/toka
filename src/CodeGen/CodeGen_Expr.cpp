@@ -6812,6 +6812,13 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
   std::vector<llvm::Value *> argsV;
   for (size_t i = 0; i < call->Args.size(); ++i) {
+    if (auto plan = call->DynArguments.find(i); plan != call->DynArguments.end()) {
+      auto *argument = packDynArgument(plan->second, call->Args[i].get());
+      if (!argument)
+        return nullptr;
+      argsV.push_back(argument);
+      continue;
+    }
     const auto *cededArg =
         dynamic_cast<const CedeExpr *>(call->Args[i].get());
     const bool formalCeded =
@@ -7341,78 +7348,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
     if (paramIdx < callee->getFunctionType()->getNumParams()) {
       llvm::Type *paramType = callee->getFunctionType()->getParamType(paramIdx);
-
-      // Unsizing Coercion (Concrete -> dyn @Trait)
-      std::string targetArgType =
-          (funcDecl ? funcDecl->Args[i].Type
-                    : (extDecl ? extDecl->Args[i].Type : ""));
-      if (targetArgType.size() >= 4 && targetArgType.substr(0, 3) == "dyn") {
-        // 1. Identify Trait Name
-        std::string traitName = "";
-        if (targetArgType.find("dyn @") == 0)
-          traitName = targetArgType.substr(5);
-        else if (targetArgType.find("dyn@") == 0)
-          traitName = targetArgType.substr(4);
-
-        // 2. Identify Concrete Type Name
-        std::string concreteName = "";
-        const Expr *argExpr = call->Args[i].get();
-
-        // The vtable is emitted against the semantic owner's stable linkage
-        // identity, not the source spelling of the concrete type.
-        concreteName = ownerLinkName(argExpr->ResolvedType);
-
-        // Legacy Fallback / Refinement
-        if (concreteName.empty() || concreteName == "void") {
-          if (auto *ve = dynamic_cast<const VariableExpr *>(argExpr)) {
-            if (m_Symbols.count(ve->Name)) {
-              llvm::Type *ct = m_Symbols[ve->Name].soulType;
-              if (m_TypeToName.count(ct))
-                concreteName = m_TypeToName[ct];
-            }
-          } else if (auto *ne = dynamic_cast<const NewExpr *>(argExpr)) {
-            concreteName = ne->Type;
-          } else if (auto *ie = dynamic_cast<const InitStructExpr *>(argExpr)) {
-            concreteName = ie->ShapeName;
-          }
-        }
-
-        // 3. Construct Fat Pointer
-        if (!concreteName.empty() && !traitName.empty()) {
-          std::string vtableName = "_VTable_" + concreteName + "_" + traitName;
-          llvm::GlobalVariable *vtable =
-              m_Module->getGlobalVariable(vtableName);
-          if (!vtable) {
-            llvm::Type *voidPtrTy = llvm::PointerType::getUnqual(m_Context);
-            llvm::ArrayType *arrTy = llvm::ArrayType::get(voidPtrTy, 0);
-            vtable = new llvm::GlobalVariable(*m_Module, arrTy, true,
-                                             llvm::GlobalValue::ExternalLinkage,
-                                             nullptr, vtableName);
-          }
-          if (vtable) {
-            llvm::Type *fatPtrTy = resolveType(targetArgType, false);
-            llvm::Value *ctxPtr = m_Builder.CreateBitCast(
-                val,
-                llvm::PointerType::getUnqual(m_Context));
-            llvm::Value *vtablePtr = m_Builder.CreateBitCast(
-                vtable,
-                llvm::PointerType::getUnqual(m_Context));
-
-            llvm::Value *fatPtr = llvm::UndefValue::get(fatPtrTy);
-            fatPtr = m_Builder.CreateInsertValue(fatPtr, ctxPtr, 0);
-            fatPtr = m_Builder.CreateInsertValue(fatPtr, vtablePtr, 1);
-
-            // Pass address of Fat Pointer (Struct)
-            llvm::AllocaInst *tmp =
-                createEntryBlockAlloca(fatPtrTy, nullptr, "dyn_tmp");
-            m_Builder.CreateStore(fatPtr, tmp);
-            val = tmp;
-            // Skip standard casting if we handled it here?
-            // paramType is ptr (to dyn struct). val is ptr (to dyn struct).
-            // types match.
-          }
-        }
-      }
 
       // FFI boundary automatic decay for cstr -> *char
       if (val && call->Args[i]->ResolvedType && call->Args[i]->ResolvedType->isShape()) {

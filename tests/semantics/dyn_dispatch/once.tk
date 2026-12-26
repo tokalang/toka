@@ -1,0 +1,28 @@
+auto count# = 0
+trait @Read {
+    type Item
+    pub fn get(self, n: Item) -> Item
+}
+shape X(val:i32)
+impl X@Read {
+    type Item = i32
+    pub fn get(self, n: Item) -> Item { return self.val + n }
+}
+shape Host()
+impl Host {
+    pub fn use(self, x: dyn @Read<Item=i32>) -> i32 { return x.get(next()) }
+}
+fn make() -> X {
+    count = count + 1
+    return X(val=20)
+}
+fn next() -> i32 {
+    count = count + 1
+    return 17
+}
+fn main() -> i32 {
+    auto h = Host()
+    auto n = h.use(make())
+    if count != 2 { return 1 }
+    return n - 37
+}
