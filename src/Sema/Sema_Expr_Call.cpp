@@ -14612,7 +14612,7 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
         !(paramType && paramType->typeKind == Type::DynTrait && lacksPayloadCapability) &&
         (!isTypeCompatible(paramType, argType) ||
          !planDynArgument(Call->DynArguments, i, Call->Args[i].get(), argType,
-                          paramType, paramIsValueMutable, freeFormal) ||
+                          paramType, paramIsValueMutable, DynCallSite::Free, freeFormal) ||
          rebindableRawOuterNullMismatch);
     if (d3ObservationInput && i == 0)
       d3LegacyTypeMismatch = legacyTypeMismatch;

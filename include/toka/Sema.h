@@ -1542,10 +1542,11 @@ private:
   TypeSyntaxPtr normalizeDynBinding(TypeSyntaxPtr syntax,
                                     const std::set<std::string> &parameters,
                                     bool diagnose);
+  enum class DynCallSite { Free, Method };
   bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
                        Expr *arg, const std::shared_ptr<Type> &source,
                        const std::shared_ptr<Type> &target, bool writable,
-                       const TypeSyntaxPtr &freeFormal = {});
+                       DynCallSite site, const TypeSyntaxPtr &formal);
   bool validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc);
   std::shared_ptr<FunctionDecl> specializeDynMethod(
       const DynTraitType &view, const FunctionDecl &method);

@@ -467,7 +467,7 @@ bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
                            size_t index, Expr *arg,
                            const std::shared_ptr<Type> &source,
                            const std::shared_ptr<Type> &target, bool writable,
-                           const TypeSyntaxPtr &freeFormal) {
+                           DynCallSite site, const TypeSyntaxPtr &formal) {
   auto view = std::dynamic_pointer_cast<DynTraitType>(target);
   if (!view)
     return true;
@@ -493,9 +493,13 @@ bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
     if (CurrentScope->findSymbolByID(path.RootID, info))
       info->HasBeenMutated = true;
   }
-  // Only a directly written dyn formal on a free call packs a concrete
-  // argument today. Aliases, forwarding and both method paths need lowering.
-  if (forwarded || !freeFormal || !freeFormal->Trait)
+  // Legacy free calls pack concrete arguments. Both method paths can
+  // pass the address of an existing shared pair, but cannot pack one.
+  const bool direct = formal && formal->Trait && view->Trait.Bindings.empty();
+  const bool pack = site == DynCallSite::Free && !forwarded;
+  const bool forward = site == DynCallSite::Method && forwarded &&
+                       !writable && !forwarded->IsWritable;
+  if (!direct || !(pack || forward))
     deferDynLowering(*view, arg->Loc);
   plans[index] = {view, actual, impl, path, forwarded != nullptr, writable};
   return true;
@@ -932,7 +936,8 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                       expectedTy->IsNullable ? "?" : "*", "value");
               } else if (!methodArgumentCompatible(expectedTy, argTy) ||
                          !planDynArgument(Met->DynArguments, i, actual, argTy,
-                                          expectedTy, param.IsValueMutable))
+                                          expectedTy, param.IsValueMutable,
+                                          DynCallSite::Method, param.TypeSyntax))
                 error(Met->Args[i].get(),
                       DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED,
                       std::to_string(i + 1),

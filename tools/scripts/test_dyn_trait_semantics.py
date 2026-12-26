@@ -310,20 +310,44 @@ impl X@R {
     return run(x) - 37
 }
 """
-    yield "free", common + "fn run(x: dyn @R) -> i32 { return x.get() }\n" + main
-    yield "free alias", common + "alias V = dyn @R\nfn run(x: V) -> i32 { return x.get() }\n" + main
-    member = """shape Client()
+    direct = "fn run(x: dyn @R) -> i32 { return x.get() }\n"
+    yield "free", common + direct + main, True
+    yield "free alias", common + "alias V = dyn @R\nfn run(x: V) -> i32 { return x.get() }\n" + main, False
+    client = """shape Client()
 impl Client {
     pub fn run(self, x: dyn @R) -> i32 { return x.get() }
 }
-""" + main.replace("return run(x)", "auto h = Client()\n    return h.run(x)")
-    yield "member", common + member
-    yield "member alias", common + "alias V = dyn @R\n" + member.replace("dyn @R", "V")
-    yield "dictionary", common + """trait @Client {
+"""
+    alias = "alias V = dyn @R\n" + client.replace("dyn @R", "V")
+    concrete = main.replace("return run(x)", "auto h = Client()\n    return h.run(x)")
+    yield "member", common + client + concrete, False
+    yield "member alias", common + alias + concrete, False
+    forward = """fn run(v: dyn @R) -> i32 {
+    auto h = Client()
+    return h.run(v)
+}
+"""
+    yield "member forward", common + client + forward + main, True
+    yield "member alias forward", common + alias + forward + main, False
+    yield "free forward", common + direct + """fn outer(v: dyn @R) -> i32 {
+    return run(v)
+}
+""" + main.replace("run(x)", "outer(x)"), False
+    caller = """trait @Caller {
     pub fn run(self, x: dyn @R) -> i32
 }
-fn call(h: dyn @Client, x: X) -> i32 { return h.run(x) }
-""" + MAIN
+"""
+    yield "dictionary", common + caller + """
+fn call(h: dyn @Caller, x: X) -> i32 { return h.run(x) }
+""" + MAIN, False
+    yield "dictionary forward", common + caller + client.replace("impl Client {", "impl Client@Caller {") + """
+fn outer(h: dyn @Caller, v: dyn @R) -> i32 { return h.run(v) }
+fn main() -> i32 {
+    auto c = Client()
+    auto x = X(val = 37)
+    return outer(c, x) - 37
+}
+""", True
 
 
 def main():
@@ -337,7 +361,7 @@ def main():
     env.update(TOKA_LIB=str(ROOT / "lib"), TOKA_USE_LIB_CACHE="0")
     results = []
 
-    def check(cwd, name, source, expected, *, ordinary=False):
+    def check(cwd, name, source, expected, *, ordinary=False, native=False):
         path = cwd / "main.tk"
         path.write_text(source, encoding="utf-8")
         modes = [("--check-only",)]
@@ -353,7 +377,7 @@ def main():
                                  capture_output=True, timeout=90)
             # Even valid bound views may only be checked until lowering is ready.
             code = expected
-            emit = ordinary and name == "free" and flags[0] != "--check-only"
+            emit = native and flags[0] != "--check-only"
             if flags[0] != "--check-only" and not expected.startswith("E") and not emit:
                 code = "E0617"
             diagnostics = json.loads(run.stdout)["diagnostics"]
@@ -369,9 +393,16 @@ def main():
             results.append(dict(name=name, flags=flags, exit=run.returncode,
                                 diagnostics=diagnostics))
 
-    for name, source in ordinary_calls():
+        if native:
+            exe = cwd / ("run.exe" if os.name == "nt" else "run")
+            for opt in ("-O0", "-O2"):
+                subprocess.run([str(tokac), opt, path.name, "-o", str(exe)], cwd=cwd,
+                               env=env, check=True, timeout=90)
+                subprocess.run([str(exe)], cwd=cwd, env=env, check=True, timeout=30)
+
+    for name, source, native in ordinary_calls():
         with tempfile.TemporaryDirectory() as work:
-            check(Path(work), name, source, "", ordinary=True)
+            check(Path(work), name, source, "", ordinary=True, native=native)
     for name, source, expected in cases():
         with tempfile.TemporaryDirectory() as work:
             check(Path(work), name, source, expected)

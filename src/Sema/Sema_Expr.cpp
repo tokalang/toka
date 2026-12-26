@@ -6573,7 +6573,8 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                     } else if (!methodArgumentCompatible(expectedParamTy, argTy) ||
                                !planDynArgument(Met->DynArguments, i, Met->Args[i].get(),
                                                 argTy, expectedParamTy,
-                                                FD->Args[i + 1].IsValueMutable)) {
+                                                FD->Args[i + 1].IsValueMutable,
+                                                DynCallSite::Method, FD->Args[i + 1].TypeSyntax)) {
                         error(Met->Args[i].get(), DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED, std::to_string(i + 1),
                               FD->Args[i + 1].Type == "usize" ? "usize" : expectedParamTy->toString(),
                               argTy->toString());
