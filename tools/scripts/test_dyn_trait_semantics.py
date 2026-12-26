@@ -105,6 +105,17 @@ fn f(x#: Pair) -> i32 { return use(x.a, x.b) }""", "W0408"),
         ("alias chain", "alias A<T> = dyn @Read<Item=T>\nalias V = A<i32>\nshape Holder(v: V)", "E0406"),
     ):
         yield name, READ + body + MAIN, code
+    for name, body, code in (
+        ("write", "fn f(r#: A<i32>) -> i32 { return r#.read() }", ""),
+        ("forward", "fn f(r#: A<i32>) -> i32 { return consume(r#) }", ""),
+        ("read", "fn f(r: A<i32>) -> i32 { return inspect(r) }", ""),
+        ("downgrade", "fn f(r#: A<i32>) -> i32 { return inspect(r) }", ""),
+        ("no marker", "fn f(r#: A<i32>) -> i32 { return r.read() }", "E0443"),
+        ("no authority", "fn f(r: A<i32>) -> i32 { return r#.read() }", "E0443"),
+        ("no promotion", "fn f(r: A<i32>) -> i32 { return consume(r#) }", "E04571"),
+        ("wrong item", "fn f(r#: A<u8>) -> i32 { return consume(r#) }", "E04571"),
+    ):
+        yield "generic alias " + name, READ + MUT + SHARED + "alias A<T> = dyn @Read<Item=T>\n" + body + MAIN, code
     for actual, code in (("i32", ""), ("u8", "E04571")):
         yield "specialize " + actual, READ + """
 fn get<T>(r: dyn @Read<Item=T>) -> i32 { return r.size() }

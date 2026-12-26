@@ -1052,7 +1052,16 @@ std::shared_ptr<toka::Type> Sema::resolveType(std::shared_ptr<toka::Type> type,
             }
             return shape;
           }
-          return resolveType(targetTy, force);
+          auto expanded = resolveType(targetTy, force);
+          if (!aliasInfo.IsStrong && expanded && expanded->typeKind == Type::DynTrait) {
+            // The application supplies the view authority, independently of
+            // the alias body and the permissions on its associated items.
+            auto view = expanded->withAttributes(type->IsWritable, type->IsNullable,
+                                                  type->IsBlocked);
+            view->IsCede = type->IsCede;
+            return view;
+          }
+          return expanded;
         }
       }
     }
