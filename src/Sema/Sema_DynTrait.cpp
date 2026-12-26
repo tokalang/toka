@@ -230,7 +230,6 @@ bool Sema::checkDynTraitApplications(Module &M) {
       valid = false;
       continue;
     }
-    deferDynLowering(*resolved, syntax->Trait->NameLoc);
     for (const auto &item : syntax->Trait->Bindings) {
       anyTypeNode(item.Value, [&](const TypeSyntax &node) {
         if (node.NodeKind == TypeSyntax::Kind::Named && node.Text != "Self" &&
@@ -319,6 +318,7 @@ std::string dynOwnerKey(const std::shared_ptr<Type> &type) {
 
 void Sema::indexDynImpl(const TraitDecl *trait, const std::shared_ptr<Type> &owner,
                         ImplDecl *impl) {
+  impl->ResolvedTrait = trait;
   if (trait && !trait->DefinitionId.empty() && owner &&
       trait->GenericParams.empty() && impl->GenericParams.empty())
     m_DynImpls[{trait->DefinitionId, dynOwnerKey(owner)}] = impl;
@@ -466,8 +466,7 @@ const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
 bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
                            size_t index, Expr *arg,
                            const std::shared_ptr<Type> &source,
-                           const std::shared_ptr<Type> &target, bool writable,
-                           DynCallSite site, const TypeSyntaxPtr &formal) {
+                           const std::shared_ptr<Type> &target, bool writable) {
   auto view = std::dynamic_pointer_cast<DynTraitType>(target);
   if (!view)
     return true;
@@ -493,15 +492,23 @@ bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
     if (CurrentScope->findSymbolByID(path.RootID, info))
       info->HasBeenMutated = true;
   }
-  // Legacy free calls pack concrete arguments. Both method paths can
-  // pass the address of an existing shared pair, but cannot pack one.
-  const bool direct = formal && formal->Trait && view->Trait.Bindings.empty();
-  const bool pack = site == DynCallSite::Free && !forwarded;
-  const bool forward = site == DynCallSite::Method && forwarded &&
-                       !writable && !forwarded->IsWritable;
-  if (!direct || !(pack || forward))
-    deferDynLowering(*view, arg->Loc);
-  plans[index] = {view, actual, impl, path, forwarded != nullptr, writable};
+  DynArgumentPlan plan{view, actual, impl, path, forwarded != nullptr, writable, {}, {}};
+  if (impl) {
+    auto owner = actual;
+    while (owner->isPointer())
+      owner = owner->getPointeeType();
+    plan.OwnerIdentity = dynOwnerKey(owner);
+    for (const auto &method : view->Trait.Declaration->Methods) {
+      auto target = std::find_if(impl->Methods.begin(), impl->Methods.end(),
+          [&](const auto &candidate) { return candidate->Name == method->Name; });
+      if (target == impl->Methods.end() || (*target)->CodegenName.empty()) {
+        deferDynLowering(*view, arg->Loc);
+        break;
+      }
+      plan.Slots.push_back({target->get(), specializeDynMethod(*view, *method)});
+    }
+  }
+  plans[index] = std::move(plan);
   return true;
 }
 
@@ -705,7 +712,6 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
               if (receiver.RootID && CurrentScope->findSymbolByID(receiver.RootID, info))
                 info->HasBeenMutated = true;
             }
-            deferDynLowering(*view, Met->Loc);
           }
           if (plan->Receiver) {
             auto conflict = PALCheckerState.verifyOperation(plan->Receiver, receiverOp);
@@ -936,8 +942,7 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                       expectedTy->IsNullable ? "?" : "*", "value");
               } else if (!methodArgumentCompatible(expectedTy, argTy) ||
                          !planDynArgument(Met->DynArguments, i, actual, argTy,
-                                          expectedTy, param.IsValueMutable,
-                                          DynCallSite::Method, param.TypeSyntax))
+                                          expectedTy, param.IsValueMutable))
                 error(Met->Args[i].get(),
                       DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED,
                       std::to_string(i + 1),

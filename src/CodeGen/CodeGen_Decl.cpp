@@ -2682,6 +2682,13 @@ bool CodeGen::lowerMethodArguments(const MethodCallExpr *expr, const FunctionDec
                                    llvm::FunctionType *abi, bool isStatic, bool isSRet,
                                    std::vector<llvm::Value *> &args) {
   for (size_t i = 0; i < expr->Args.size(); ++i) {
+    if (auto plan = expr->DynArguments.find(i); plan != expr->DynArguments.end()) {
+      auto *argument = packDynArgument(plan->second, expr->Args[i].get());
+      if (!argument)
+        return false;
+      args.push_back(argument);
+      continue;
+    }
     const auto *cededArg =
         dynamic_cast<const CedeExpr *>(expr->Args[i].get());
     const auto *unaryArg =
@@ -2881,9 +2888,12 @@ bool CodeGen::lowerMethodArguments(const MethodCallExpr *expr, const FunctionDec
             }
         }
     }
-    // Auto-cast for primitives
-    // ... (Existing cast logic could be added here if needed) ...
-
+    if (llvmArgIdx < abi->getNumParams() && argVal->getType()->isIntegerTy() &&
+        abi->getParamType(llvmArgIdx)->isIntegerTy()) {
+      auto sourceType = std::dynamic_pointer_cast<PrimitiveType>(expr->Args[i]->ResolvedType);
+      argVal = m_Builder.CreateIntCast(argVal, abi->getParamType(llvmArgIdx),
+                                        sourceType && sourceType->isSignedInteger());
+    }
     args.push_back(argVal);
   }
   return true;
@@ -3043,8 +3053,8 @@ PhysEntity toka::CodeGen::genMethodCall(const toka::MethodCallExpr *expr) {
   if (!objVal)
     return nullptr;
 
-  if (auto result = genDynMethodCall(expr, objVal))
-    return *result;
+  if (expr->DynDispatch)
+    return genDynMethodCall(expr, objVal);
 
   llvm::Type *ty = objVal->getType();
   llvm::Type *structTy = nullptr;
@@ -3780,9 +3790,7 @@ llvm::Type *CodeGen::getLLVMType(std::shared_ptr<Type> type) {
     return llvm::ArrayType::get(elemTy, arrType->Size);
   }
 
-  if (auto *dyn = dynamic_cast<const DynTraitType *>(type.get())) {
-    if (!dyn->Trait.Bindings.empty())
-      return nullptr;
+  if (type->typeKind == Type::DynTrait) {
     auto *ptr = llvm::PointerType::getUnqual(m_Context);
     return llvm::StructType::get(m_Context, {ptr, ptr});
   }

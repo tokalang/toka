@@ -395,6 +395,34 @@ public:
   }
 };
 
+// A default belongs to the concrete impl just like an explicit method.
+// Clone before checking so two owners never share body facts or symbols.
+void Sema::specializeTraitDefaults(
+    ImplDecl *impl, const TraitDecl *trait, const std::shared_ptr<Type> &owner,
+    std::map<std::string, std::shared_ptr<Type>> bindings) {
+  if (!trait || !trait->GenericParams.empty() ||
+      m_NonDispatchableProtocols.count(trait))
+    return;
+  for (const auto &method : trait->Methods) {
+    if (!method->Body || !method->GenericParams.empty() ||
+        method->Effect != EffectKind::None ||
+        std::any_of(impl->Methods.begin(), impl->Methods.end(),
+                    [&](const auto &item) { return item->Name == method->Name; }))
+      continue;
+    auto clone = method->clone();
+    std::unique_ptr<FunctionDecl> fn(static_cast<FunctionDecl *>(clone.release()));
+    if (owner) {
+      bindings["Self"] = owner;
+      std::set<std::string> morphic;
+      GenericInstantiator instantiate(bindings, bindings, morphic);
+      instantiate.visitFunction(fn.get());
+    }
+    if (auto *scope = getDeclOwnerScope(trait))
+      DeclarationLexicalScopes[fn.get()] = scope;
+    impl->Methods.push_back(std::move(fn));
+  }
+}
+
 void Sema::instantiateGenericImpl(
     ImplDecl *Template, const std::string &ConcreteTypeName,
     const std::vector<std::shared_ptr<toka::Type>> &GenericArgs,

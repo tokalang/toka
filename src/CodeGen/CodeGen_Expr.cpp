@@ -6812,6 +6812,13 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
   std::vector<llvm::Value *> argsV;
   for (size_t i = 0; i < call->Args.size(); ++i) {
+    if (auto plan = call->DynArguments.find(i); plan != call->DynArguments.end()) {
+      auto *argument = packDynArgument(plan->second, call->Args[i].get());
+      if (!argument)
+        return nullptr;
+      argsV.push_back(argument);
+      continue;
+    }
     const auto *cededArg =
         dynamic_cast<const CedeExpr *>(call->Args[i].get());
     const bool formalCeded =
@@ -7341,12 +7348,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
     if (paramIdx < callee->getFunctionType()->getNumParams()) {
       llvm::Type *paramType = callee->getFunctionType()->getParamType(paramIdx);
-
-      // Unsizing Coercion (Concrete -> dyn @Trait)
-      std::string targetArgType =
-          (funcDecl ? funcDecl->Args[i].Type
-                    : (extDecl ? extDecl->Args[i].Type : ""));
-      val = packDynArgument(targetArgType, call->Args[i].get(), val);
 
       // FFI boundary automatic decay for cstr -> *char
       if (val && call->Args[i]->ResolvedType && call->Args[i]->ResolvedType->isShape()) {
