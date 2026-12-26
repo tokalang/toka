@@ -129,7 +129,8 @@ public:
     MissOutcome,
     UninitWrapper,
     Unresolved, // String-based placeholder
-    PlaceOutcome
+    PlaceOutcome,
+    DynTrait
   };
 
   enum class Morphology {
@@ -198,7 +199,7 @@ public:
   bool isPlaceOutcome() const { return typeKind == PlaceOutcome; }
 
   bool isFatPointer() const {
-    return false;
+    return typeKind == DynTrait;
   }
 
   virtual bool isBoolean() const { return false; }
@@ -484,6 +485,7 @@ public:
   // This is lexical-resolution metadata, not part of the public type identity.
   bool BypassesCurrentTypeAlias = false;
   ShapeDecl *Decl = nullptr;
+  const TypeAliasDecl *NominalAlias = nullptr;
   bool IsSync = false; // [NEW] Track atomic reference status based on definition
   ShapeType(const std::string &name,
             std::vector<std::shared_ptr<Type>> args = {},
@@ -500,6 +502,23 @@ public:
   std::string getSoulName() const override { return Name; }
   bool isSend(class Sema* S = nullptr) const override;
   bool isSync(class Sema* S = nullptr) const override;
+};
+
+class DynTraitType final : public Type {
+public:
+  using Reference = DynTraitReference<std::shared_ptr<Type>>;
+  Reference Trait;
+
+  explicit DynTraitType(Reference trait) : Type(DynTrait), Trait(std::move(trait)) {}
+  // Receiver authority belongs to the view, outside the dispatch schema.
+  std::string schemaIdentity() const;
+  std::string toString() const override;
+  std::string getMangledName() const override { return canonicalMangledName(); }
+  bool equals(const Type &other) const override;
+  bool isCompatibleWith(const Type &target) const override { return equals(target); }
+  std::shared_ptr<Type> withAttributes(bool w, bool n, bool b = false) const override;
+  std::shared_ptr<Type> substitute(
+      const std::map<std::string, std::shared_ptr<Type>> &replacements) const override;
 };
 
 class FunctionType : public Type {

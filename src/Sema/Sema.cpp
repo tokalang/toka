@@ -218,6 +218,14 @@ static void appendDefiningModuleIdentity(std::string &identity, const Module &M)
   }
 }
 
+static std::string definitionIdentity(const Module &module, const char *domain,
+                                      const std::string &name) {
+  std::string identity(domain);
+  appendDefiningModuleIdentity(identity, module);
+  appendStableIdentityPart(identity, name);
+  return identity;
+}
+
 static std::string genericFunctionCodegenName(const Module &M,
                                               const FunctionDecl &fn) {
   std::string identity = "toka.generic-function.v1;";
@@ -2311,25 +2319,6 @@ static bool typeMentionsSelf(const std::string &typeName) {
   return false;
 }
 
-std::string Sema::getDynTraitName(const std::string &typeName) const {
-  return getDynTraitName(toka::Type::fromString(typeName));
-}
-
-std::string Sema::getDynTraitName(std::shared_ptr<toka::Type> type) const {
-  if (!type)
-    return "";
-  auto shape = std::dynamic_pointer_cast<toka::ShapeType>(type);
-  if (!shape)
-    return "";
-
-  const std::string &name = shape->Name;
-  if (name.rfind("dyn @", 0) == 0)
-    return getTraitFamilyName(name.substr(5));
-  if (name.rfind("dyn@", 0) == 0)
-    return getTraitFamilyName(name.substr(4));
-  return "";
-}
-
 bool Sema::validateDynTraitObjectSafety(const std::string &traitName,
                                         SourceLocation loc) {
   const std::string family = getTraitFamilyName(traitName);
@@ -2356,7 +2345,7 @@ bool Sema::validateDynTraitObjectSafety(const std::string &traitName,
   if (!trait->GenericParams.empty())
     return fail("generic traits are not yet object-safe");
   if (!trait->AssociatedTypes.empty())
-    return fail("associated types are not yet bindable on dyn trait objects");
+    return fail("missing binding for '" + trait->AssociatedTypes.front().Name + "'");
 
   for (const auto &method : trait->Methods) {
     if (method->Effect == EffectKind::Async)
@@ -2390,8 +2379,10 @@ bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
     return true;
 
   bool ok = true;
-  if (std::string dynTrait = getDynTraitName(type); !dynTrait.empty()) {
-    ok = validateDynTraitObjectSafety(dynTrait, loc) && ok;
+  if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
+    // Applications have their own formation check, including dormant bodies.
+    return !dyn->Trait.Bindings.empty() ||
+           validateDynTraitObjectSafety(dyn->Trait.Name, loc);
   }
 
   if (type->isPointer()) {
@@ -2684,6 +2675,15 @@ bool Sema::validateTypeVisibilityInType(std::shared_ptr<toka::Type> type,
     ok = validateTypeVisibilityInType(fn->ReturnType, loc) && ok;
   }
 
+  if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
+    if (!findVisibleTraitDecl(dyn->Trait.Name, loc)) {
+      DiagnosticEngine::report(loc, DiagID::ERR_UNDEFINED_TYPE, dyn->Trait.Name);
+      HasError = true;
+      return false;
+    }
+    return true;
+  }
+
   if (auto *shape = dynamic_cast<ShapeType *>(type.get())) {
     if (shape->Name == "()")
       return ok;
@@ -2700,9 +2700,7 @@ bool Sema::validateTypeVisibilityInType(std::shared_ptr<toka::Type> type,
       return ok;
     }
 
-    std::string visibleName = shape->Name;
-    if (std::string dynTrait = getDynTraitName(type); !dynTrait.empty())
-      visibleName = dynTrait;
+    const std::string &visibleName = shape->Name;
 
     if (!isTypeNameVisible(visibleName, loc)) {
       DiagnosticEngine::report(loc, DiagID::ERR_UNDEFINED_TYPE, visibleName);
@@ -3162,6 +3160,47 @@ bool Sema::checkModule(Module &M) {
   CurrentModule = &M; // Set context
   // 1. Register all globals (Functions, Structs, etc.)
   registerGlobals(M);
+  // Until call and ABI validation is available, no application may reach
+  // lowering. Include aliases, externs and uninstantiated generic bodies.
+  for (const auto &syntax : M.DynTraitApplications) {
+    auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
+    auto resolved = resolveDynTraitType(type, true);
+    if (resolved) {
+      // Check RHS leaves at their use sites, never the serialized assignment.
+      auto checkName = [&](auto &&self, const TypeSyntaxPtr &node) -> void {
+        if (!node)
+          return;
+        if (node->NodeKind == TypeSyntax::Kind::Named &&
+            Type::fromSyntax(node)->isShape() && node->Text != "Self") {
+          auto *scope = getLexicalModule(node->Begin);
+          if ((!scope || !scope->GenericTypeParameterNames.count(node->Text)) &&
+              !isTypeNameVisible(node->Text, node->Begin))
+            DiagnosticEngine::report(node->Begin, static_cast<int>(node->Text.size()),
+                                     DiagID::ERR_UNDEFINED_TYPE, node->Text);
+        }
+        self(self, node->Subject);
+        self(self, node->Result);
+        for (const auto &arg : node->Arguments)
+          self(self, arg.Type);
+        for (const auto &element : node->Elements)
+          self(self, element);
+        for (const auto &field : node->Fields)
+          self(self, field.Type);
+      };
+      for (const auto &item : syntax->Trait->Bindings)
+        checkName(checkName, item.Value);
+      DiagnosticEngine::report(
+          syntax->Trait->NameLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
+          syntax->Trait->Name, syntax->Trait->Name,
+          "dynamic dispatch with associated type bindings is not yet supported");
+    }
+    HasError = true;
+  }
+  if (!M.DynTraitApplications.empty()) {
+    CurrentModule = nullptr;
+    exitScope();
+    return false;
+  }
   // 2. Shape Analysis Pass (Safety Enforcement)
   analyzeShapes(M);
   validateExposureTypeClosure(M);
@@ -4172,6 +4211,8 @@ void Sema::declareGlobals(Module &M) {
     if (Alias->Name == "__PlaceOutcome")
       error(Alias.get(), DiagID::ERR_PLACE_OUTCOME_INTERNAL_ONLY,
             Alias->Name);
+    if (Alias->IsStrong)
+      Alias->DefinitionId = definitionIdentity(M, "toka.type.v1;", Alias->Name);
     std::string target = Alias->TargetTypeSyntax
                              ? Alias->TargetTypeSyntax->toCanonicalString()
                              : Alias->TargetType;
@@ -4218,6 +4259,7 @@ void Sema::declareGlobals(Module &M) {
   // 5. Register Traits
   for (auto &Trait : M.Traits) {
     DeclarationLexicalScopes[Trait.get()] = &ms;
+    Trait->DefinitionId = definitionIdentity(M, "toka.trait.v1;", Trait->Name);
     if (Trait->Name == "PlaceIterator" && isTrustedCoreTraitsModule(M))
       m_CorePlaceIteratorTrait = Trait.get();
     if (Trait->Name == "Clone" || Trait->Name == "Drop") {
@@ -4264,15 +4306,15 @@ void Sema::declareGlobals(Module &M) {
   }
   for (auto &Alias : M.TypeAliases) {
     validateDynTraitObjectSafetyInType(
-        Alias->TargetTypeSyntax ? Alias->TargetTypeSyntax->toCanonicalString()
-                                : Alias->TargetType,
+        Alias->TargetTypeSyntax ? Type::fromSyntax(Alias->TargetTypeSyntax)
+                                : Type::fromString(Alias->TargetType),
         getLoc(Alias.get()));
   }
   for (auto &St : M.Shapes) {
     if (St->CodegenName.empty())
       St->CodegenName = St->Name;
     for (const auto &Member : St->Members) {
-      auto memTy = toka::Type::fromString(Sema::synthesizePhysicalType(Member));
+      auto memTy = Sema::synthesizePhysicalTypeObject(Member);
       validateHandleGrammar(St->Loc, memTy);
       validateDynTraitObjectSafetyInType(memTy, getLoc(St.get()));
     }
@@ -4504,6 +4546,7 @@ void Sema::registerGlobals(Module &M) {
     DeclarationLexicalScopes[Alias.get()] = &ms;
   for (auto &Trait : M.Traits) {
     DeclarationLexicalScopes[Trait.get()] = &ms;
+    Trait->DefinitionId = definitionIdentity(M, "toka.trait.v1;", Trait->Name);
     for (auto &Method : Trait->Methods)
       DeclarationLexicalScopes[Method.get()] = &ms;
   }
@@ -4573,6 +4616,8 @@ void Sema::registerGlobals(Module &M) {
     ms.LexicalTypes[St->Name] = typeInfo;
   }
   for (auto &Alias : M.TypeAliases) {
+    if (Alias->IsStrong)
+      Alias->DefinitionId = definitionIdentity(M, "toka.type.v1;", Alias->Name);
     std::string target = Alias->TargetTypeSyntax
                              ? Alias->TargetTypeSyntax->toCanonicalString()
                              : Alias->TargetType;
@@ -4632,13 +4677,13 @@ void Sema::registerGlobals(Module &M) {
   }
   for (auto &Alias : M.TypeAliases) {
     validateDynTraitObjectSafetyInType(
-        Alias->TargetTypeSyntax ? Alias->TargetTypeSyntax->toCanonicalString()
-                                : Alias->TargetType,
+        Alias->TargetTypeSyntax ? Type::fromSyntax(Alias->TargetTypeSyntax)
+                                : Type::fromString(Alias->TargetType),
         getLoc(Alias.get()));
   }
   for (auto &St : M.Shapes) {
     for (const auto &Member : St->Members) {
-      auto memTy = toka::Type::fromString(Sema::synthesizePhysicalType(Member));
+      auto memTy = Sema::synthesizePhysicalTypeObject(Member);
       validateHandleGrammar(St->Loc, memTy);
       validateDynTraitObjectSafetyInType(memTy, getLoc(St.get()));
     }
@@ -6087,6 +6132,11 @@ void Sema::validateGenericSignatureTypeNames(
           validateNames(function->ReturnType);
           return;
         }
+        if (auto dyn = std::dynamic_pointer_cast<DynTraitType>(type)) {
+          validateTypeVisibilityInType(dyn, Fn->Loc);
+          validateDynTraitObjectSafetyInType(dyn, Fn->Loc);
+          return;
+        }
         auto shape = std::dynamic_pointer_cast<ShapeType>(type);
         if (!shape)
           return;
@@ -6595,8 +6645,14 @@ void Sema::checkFunction(FunctionDecl *Fn) {
   // Resolve ordinary Unit, ABI void, and bottom independently.  The legacy
   // string cache remains only a bridge into the existing semantic layers.
   if (resultKind != ReturnResultKind::AbiVoid) {
-    validateTypeVisibilityInType(Fn->ReturnType, getLoc(Fn));
-    validateDynTraitObjectSafetyInType(Fn->ReturnType, getLoc(Fn));
+    if (Fn->ReturnTypeSyntax && Fn->ReturnTypeSyntax->Trait) {
+      auto type = Type::fromSyntax(Fn->ReturnTypeSyntax);
+      validateTypeVisibilityInType(type, getLoc(Fn));
+      validateDynTraitObjectSafetyInType(type, getLoc(Fn));
+    } else {
+      validateTypeVisibilityInType(Fn->ReturnType, getLoc(Fn));
+      validateDynTraitObjectSafetyInType(Fn->ReturnType, getLoc(Fn));
+    }
     Fn->ResolvedReturnType =
         resolveType(Fn->ResolvedReturnType
                         ? Fn->ResolvedReturnType
@@ -6765,8 +6821,14 @@ void Sema::checkFunction(FunctionDecl *Fn) {
                                Arg.Name);
       HasError = true;
     }
-    validateTypeVisibilityInType(Arg.Type, argLoc);
-    validateDynTraitObjectSafetyInType(Arg.Type, argLoc);
+    if (Arg.TypeSyntax && Arg.TypeSyntax->Trait) {
+      auto type = Type::fromSyntax(Arg.TypeSyntax);
+      validateTypeVisibilityInType(type, argLoc);
+      validateDynTraitObjectSafetyInType(type, argLoc);
+    } else {
+      validateTypeVisibilityInType(Arg.Type, argLoc);
+      validateDynTraitObjectSafetyInType(Arg.Type, argLoc);
+    }
 
     SymbolInfo Info;
     // Preserve full generic-substituted Arg.Type values like "&i32".
@@ -9753,6 +9815,21 @@ void Sema::validateExposureTypeClosure(Module &M) {
     std::function<void(const std::shared_ptr<toka::Type> &)> walkType;
     std::function<void(const TypeSyntaxPtr &)> walkSyntax;
 
+    auto verifyTrait = [&](const std::string &name) {
+      if (!visitedNames.insert("@" + name).second)
+        return;
+      TraitDecl *trait = findVisibleTraitDecl(name, reportLoc);
+      if (!trait && declModule && declModule->Traits.count(name))
+        trait = declModule->Traits[name];
+      if (trait && !isVisibilitySufficient(trait->Vis, getDeclOwnerScope(trait),
+                                          requiredVis)) {
+        DiagnosticEngine::report(reportLoc, DiagID::ERR_GENERIC_SEMA,
+            contextDesc + " exposes trait '@" + trait->Name +
+                "' with narrower visibility");
+        HasError = true;
+      }
+    };
+
     auto verifyNominalName = [&](const std::string &rawName) {
       std::string name = Type::stripMorphology(rawName);
       if (name.rfind("cede ", 0) == 0)
@@ -9782,25 +9859,6 @@ void Sema::validateExposureTypeClosure(Module &M) {
 
       if (!visitedNames.insert(name).second)
         return;
-
-      if (name.rfind("dyn @", 0) == 0 || name.rfind("dyn@", 0) == 0) {
-        std::string trName =
-            getTraitFamilyName(name.substr(name.find('@') + 1));
-        TraitDecl *tr = findVisibleTraitDecl(trName, reportLoc);
-        if (!tr && declModule && declModule->Traits.count(trName))
-          tr = declModule->Traits[trName];
-        if (tr) {
-          ModuleScope *trOwner = getDeclOwnerScope(tr);
-          if (!isVisibilitySufficient(tr->Vis, trOwner, requiredVis)) {
-            DiagnosticEngine::report(
-                reportLoc, DiagID::ERR_GENERIC_SEMA,
-                contextDesc + " exposes trait '@" + tr->Name +
-                    "' with narrower visibility");
-            HasError = true;
-          }
-        }
-        return;
-      }
 
       const AliasInfo *foundAlias = nullptr;
       if (declModule && declModule->TypeAliases.count(name))
@@ -9866,9 +9924,12 @@ void Sema::validateExposureTypeClosure(Module &M) {
     walkSyntax = [&](const TypeSyntaxPtr &syn) {
       if (!syn || !visitedSyntax.insert(syn.get()).second)
         return;
-      if (syn->NodeKind == TypeSyntax::Kind::Named ||
-          syn->NodeKind == TypeSyntax::Kind::DynTrait) {
-        verifyNominalName(syn->toCanonicalString());
+      if (syn->NodeKind == TypeSyntax::Kind::Named)
+        verifyNominalName(syn->Text);
+      if (syn->Trait) {
+        verifyTrait(syn->Trait->Name);
+        for (const auto &binding : syn->Trait->Bindings)
+          walkSyntax(binding.Value);
       }
       walkSyntax(syn->Subject);
       for (const auto &arg : syn->Arguments)
@@ -9909,6 +9970,12 @@ void Sema::validateExposureTypeClosure(Module &M) {
         for (const auto &p : dynFn->ParamTypes)
           walkType(p);
         walkType(dynFn->ReturnType);
+        return;
+      }
+      if (auto *dyn = dynamic_cast<DynTraitType *>(ty.get())) {
+        verifyTrait(dyn->Trait.Name);
+        for (const auto &binding : dyn->Trait.Bindings)
+          walkType(binding.Value);
         return;
       }
       if (auto *sh = dynamic_cast<ShapeType *>(ty.get())) {

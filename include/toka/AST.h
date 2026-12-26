@@ -2094,6 +2094,7 @@ public:
     Vis = v;
     IsPub = (v == Visibility::Public);
   }
+  std::string DefinitionId; // Nominal type identity, never an import alias.
   std::string Name;
   std::string TargetType;
   TypeSyntaxPtr TargetTypeSyntax;
@@ -3012,6 +3013,8 @@ public:
     Vis = v;
     IsPub = (v == Visibility::Public);
   }
+  // Stable defining module and declaration, independent of import spelling.
+  std::string DefinitionId;
   std::string Name;
   std::vector<GenericParam> GenericParams;
   std::vector<std::string> SelfTraitBounds;
@@ -3035,6 +3038,8 @@ public:
 
 class Module : public ASTNode {
 public:
+  // Also covers types in uninstantiated bodies and source-hidden declarations.
+  std::vector<TypeSyntaxPtr> DynTraitApplications;
   std::string SourcePath;
   std::string ResolvedPath;
   bool IsRootModule = false;

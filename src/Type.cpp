@@ -14,6 +14,7 @@
 #include "toka/Type.h"
 #include "toka/AST.h"
 #include "toka/Sema.h"
+#include "toka/Parser.h"
 #include <algorithm>
 #include <cctype>
 #include <memory>
@@ -118,10 +119,15 @@ std::string Type::canonicalIdentity() const {
                                                   ? slice->ElementType
                                                         ->canonicalIdentity()
                                                   : "null");
+  } else if (auto dyn = dynamic_cast<const DynTraitType *>(this)) {
+    appendIdentityPart(result, "schema", dyn->schemaIdentity());
   } else if (auto shape = dynamic_cast<const ShapeType *>(this)) {
-    appendIdentityPart(result, shape->Decl ? "bound" : "unbound",
-                       shape->Decl ? shapeDeclIdentity(shape->Decl)
-                                   : shape->Name);
+    if (shape->NominalAlias)
+      appendIdentityPart(result, "nominal-alias", shape->NominalAlias->DefinitionId);
+    else
+      appendIdentityPart(result, shape->Decl ? "bound" : "unbound",
+                         shape->Decl ? shapeDeclIdentity(shape->Decl)
+                                     : shape->Name);
     const auto &arguments =
         shape->GenericArgs.empty() && shape->Decl &&
                 shape->Decl->InstantiationTemplate
@@ -286,6 +292,7 @@ ValueOwnership Type::valueOwnership(class Sema *S) const {
   case RawPtr:
   case Reference:
   case Slice:
+  case DynTrait:
     return ValueOwnership::BorrowedView;
   case SharedPtr:
     return ValueOwnership::SharedHandle;
@@ -769,6 +776,40 @@ std::shared_ptr<Type> ArrayType::withAttributes(bool w, bool n, bool b) const {
 bool ArrayType::isSend(class Sema *S) const { return ElementType ? ElementType->isSend(S) : false; }
 bool ArrayType::isSync(class Sema *S) const { return ElementType ? ElementType->isSync(S) : false; }
 
+std::string DynTraitType::schemaIdentity() const {
+  std::string result;
+  if (Trait.Declaration)
+    appendIdentityPart(result, "trait", Trait.Declaration->DefinitionId);
+  else
+    appendIdentityPart(result, "unresolved-trait", Trait.Name);
+  // Declaration order and the enclosing trait disambiguate associated names.
+  for (const auto &binding : Trait.Bindings) {
+    appendIdentityPart(result, "associated", binding.Name);
+    appendIdentityPart(result, "type", binding.Value->canonicalIdentity());
+  }
+  return result;
+}
+
+std::string DynTraitType::toString() const {
+  return toSyntax()->toCanonicalString();
+}
+
+bool DynTraitType::equals(const Type &other) const {
+  return Type::equals(other) && canonicalIdentity() == other.canonicalIdentity();
+}
+
+std::shared_ptr<Type> DynTraitType::withAttributes(bool w, bool n, bool b) const {
+  return cloneWithAttrs(this, w, n, b);
+}
+
+std::shared_ptr<Type> DynTraitType::substitute(
+    const std::map<std::string, std::shared_ptr<Type>> &replacements) const {
+  auto result = std::make_shared<DynTraitType>(*this);
+  for (auto &binding : result->Trait.Bindings)
+    binding.Value = binding.Value->substitute(replacements);
+  return result;
+}
+
 std::string ShapeType::toString() const {
   std::string s = "";
   if (IsCede) s += "cede ";
@@ -791,6 +832,8 @@ std::string ShapeType::toString() const {
 }
 
 std::string ShapeType::getMangledName() const {
+  if (NominalAlias)
+    return canonicalMangledName();
   std::string result;
   bool hasStableBase = false;
   if (Decl && Decl->NominalId) {
@@ -837,6 +880,8 @@ bool ShapeType::equals(const Type &other) const {
   const auto *otherSh = dynamic_cast<const ShapeType *>(&other);
   if (!otherSh)
     return false;
+  if (NominalAlias || otherSh->NominalAlias)
+    return canonicalIdentity() == otherSh->canonicalIdentity();
   if (static_cast<bool>(Decl) != static_cast<bool>(otherSh->Decl))
     return false;
   const bool sameFamily =
@@ -861,8 +906,8 @@ bool ShapeType::equals(const Type &other) const {
 bool ShapeType::isCompatibleWith(const Type &target) const {
   const auto *otherSh = dynamic_cast<const ShapeType *>(&target);
   if (otherSh) {
-    if (otherSh->Name.rfind("dyn@", 0) == 0)
-      return true;
+    if (NominalAlias || otherSh->NominalAlias)
+      return equals(target);
     if (static_cast<bool>(Decl) != static_cast<bool>(otherSh->Decl))
       return false;
     if (Decl && otherSh->Decl
@@ -1078,7 +1123,7 @@ std::shared_ptr<Type> SliceType::substitute(const std::map<std::string, std::sha
 }
 
 std::shared_ptr<Type> ShapeType::substitute(const std::map<std::string, std::shared_ptr<Type>> &substMap) const {
-  if (!Decl && substMap.count(Name)) {
+  if (!Decl && !NominalAlias && substMap.count(Name)) {
     // Substitute base. Does not usually have VariantSuffix but we can append it if needed, or just return.
     const auto &replacement = substMap.at(Name);
     // An unqualified T denotes the complete replacement, not an attribute
@@ -1365,13 +1410,19 @@ TypeSyntaxPtr typeSyntaxFromType(const Type &type, SourceLocation begin,
         slice->ElementType ? slice->ElementType->toSyntax(begin, end)
                            : TypeSyntax::named("unknown", begin, end),
         begin, end);
+  } else if (auto dyn = dynamic_cast<const DynTraitType *>(&type)) {
+    const auto &ref = dyn->Trait;
+    DynTraitSyntax trait{ref.Name, ref.NameLoc, {}, ref.Declaration};
+    for (const auto &item : ref.Bindings)
+      trait.Bindings.push_back({item.Name, item.NameBegin, item.NameEnd,
+                                item.Value->toSyntax(item.TypeBegin, item.TypeEnd),
+                                item.TypeBegin, item.TypeEnd});
+    syntax = TypeSyntax::dynTrait(std::move(trait), begin, end);
   } else if (auto shape = dynamic_cast<const ShapeType *>(&type)) {
     if (shape->SourceSyntax)
       return applyTypeSyntaxAttributes(
           withoutOuterTypeAttributes(shape->SourceSyntax), type, begin, end);
-    if (shape->Name.rfind("dyn @", 0) == 0)
-      syntax = TypeSyntax::dynTrait({shape->Name.substr(5), begin, {}}, begin, end);
-    else if (shape->GenericArgs.empty())
+    if (shape->GenericArgs.empty())
       syntax = TypeSyntax::named(shape->Name, begin, end);
     else {
       std::vector<TypeArgumentSyntax> arguments;
@@ -1443,13 +1494,14 @@ TypeSyntaxPtr typeSyntaxFromType(const Type &type, SourceLocation begin,
 TypeSyntaxPtr Type::toSyntax(SourceLocation begin, SourceLocation end) const {
   auto syntax = typeSyntaxFromType(*this, begin, end);
   const auto *shape = dynamic_cast<const ShapeType *>(this);
-  if (!shape || !shape->Decl) return syntax;
+  if (!shape || (!shape->Decl && !shape->NominalAlias)) return syntax;
   auto bind = [&](auto &&self, TypeSyntaxPtr node) -> TypeSyntaxPtr {
     if (!node) return node;
     auto copy = std::make_shared<TypeSyntax>(*node);
-    if (copy->NodeKind == TypeSyntax::Kind::Named)
+    if (copy->NodeKind == TypeSyntax::Kind::Named) {
       copy->NominalDeclaration = shape->Decl;
-    else if (copy->NodeKind == TypeSyntax::Kind::GenericApplication ||
+      copy->NominalAlias = shape->NominalAlias;
+    } else if (copy->NodeKind == TypeSyntax::Kind::GenericApplication ||
              copy->NodeKind == TypeSyntax::Kind::Morphology)
       copy->Subject = self(self, copy->Subject);
     return copy;
@@ -1466,6 +1518,11 @@ std::shared_ptr<Type> Type::fromSyntax(const TypeSyntaxPtr &syntax) {
     return std::make_shared<UnresolvedType>(syntax->Text);
 
   case TypeSyntax::Kind::Named:
+    if (syntax->NominalAlias) {
+      auto nominal = std::make_shared<ShapeType>(syntax->NominalAlias->Name);
+      nominal->NominalAlias = syntax->NominalAlias;
+      return nominal;
+    }
     if (syntax->NominalDeclaration) {
       auto nominal = std::make_shared<ShapeType>(syntax->NominalDeclaration->Name);
       nominal->Decl = syntax->NominalDeclaration;
@@ -1489,7 +1546,10 @@ std::shared_ptr<Type> Type::fromSyntax(const TypeSyntaxPtr &syntax) {
     if (name == "__PlaceOutcome" && arguments.size() == 1)
       return std::make_shared<PlaceOutcomeType>(arguments.front());
     auto shape = std::make_shared<ShapeType>(name, std::move(arguments), syntax->PathSuffix);
-    if (syntax->Subject) shape->Decl = syntax->Subject->NominalDeclaration;
+    if (syntax->Subject) {
+      shape->Decl = syntax->Subject->NominalDeclaration;
+      shape->NominalAlias = syntax->Subject->NominalAlias;
+    }
     return shape;
   }
 
@@ -1537,12 +1597,14 @@ std::shared_ptr<Type> Type::fromSyntax(const TypeSyntaxPtr &syntax) {
     return shape;
   }
 
-  case TypeSyntax::Kind::DynTrait:
-    {
-      auto shape = std::make_shared<ShapeType>(syntax->toCanonicalString());
-      shape->SourceSyntax = syntax;
-      return shape;
-    }
+  case TypeSyntax::Kind::DynTrait: {
+    const auto &ref = *syntax->Trait;
+    DynTraitType::Reference trait{ref.Name, ref.NameLoc, {}, ref.Declaration};
+    for (const auto &item : ref.Bindings)
+      trait.Bindings.push_back({item.Name, item.NameBegin, item.NameEnd,
+                                fromSyntax(item.Value), item.TypeBegin, item.TypeEnd});
+    return std::make_shared<DynTraitType>(std::move(trait));
+  }
 
   case TypeSyntax::Kind::Function: {
     std::vector<std::shared_ptr<Type>> parameters;
@@ -1669,6 +1731,11 @@ std::shared_ptr<Type> Type::fromSyntax(const TypeSyntaxPtr &syntax) {
 }
 
 std::shared_ptr<Type> Type::fromString(const std::string &rawType) {
+  // Legacy text callers may embed a facet in a larger type. Delegate the
+  // whole spelling to the type grammar before the legacy generic splitter.
+  if (rawType.find("dyn @") != std::string::npos ||
+      rawType.find("dyn@") != std::string::npos)
+    return fromSyntax(Parser::parseCanonicalType(rawType));
   std::string s = trim(rawType);
   if (s.empty())
     return std::make_shared<UnitType>();
@@ -2337,6 +2404,16 @@ Type::findHandleGrammarIssueRecursive(const std::shared_ptr<Type> &type,
     auto path = currentPath;
     path.push_back({TypePathKind::SliceElement, 0, ""});
     return findHandleGrammarIssueRecursive(slc->ElementType, elemSyntax, visited, path);
+  }
+  if (auto *dyn = dynamic_cast<const DynTraitType *>(type.get())) {
+    for (size_t i = 0; i < dyn->Trait.Bindings.size(); ++i) {
+      const auto &binding = dyn->Trait.Bindings[i];
+      auto path = currentPath;
+      path.push_back({TypePathKind::GenericArg, static_cast<unsigned>(i), binding.Name});
+      auto rhs = binding.Value->toSyntax(binding.TypeBegin, binding.TypeEnd);
+      if (auto issue = findHandleGrammarIssueRecursive(binding.Value, rhs, visited, path))
+        return issue;
+    }
   }
   if (auto shape = dynamic_cast<const ShapeType *>(type.get())) {
     // 3a. Generic arguments

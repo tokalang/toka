@@ -82,6 +82,11 @@ static void markCallerBoundTypeLeaves(
     std::set<const toka::Type *> &visited) {
   if (!type || !visited.insert(type.get()).second)
     return;
+  if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
+    for (const auto &item : dyn->Trait.Bindings)
+      markCallerBoundTypeLeaves(item.Value, declaredParameters, visited);
+    return;
+  }
   if (auto shape = std::dynamic_pointer_cast<toka::ShapeType>(type)) {
     const bool isCallerParameter =
         declaredParameters.count(shape->Name) != 0 ||
@@ -146,6 +151,12 @@ static bool containsDeferredTypeParameter(
     std::set<const toka::Type *> &visited) {
   if (!type || !visited.insert(type.get()).second)
     return false;
+  if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
+    for (const auto &item : dyn->Trait.Bindings)
+      if (containsDeferredTypeParameter(item.Value, visited))
+        return true;
+    return false;
+  }
   if (auto shape = std::dynamic_pointer_cast<toka::ShapeType>(type)) {
     if (shape->BypassesCurrentTypeAlias)
       return true;
@@ -258,6 +269,10 @@ bool Sema::containsInternalPlaceOutcome(
       return false;
     if (current->isPlaceOutcome())
       return true;
+    if (auto *dyn = dynamic_cast<DynTraitType *>(current.get()))
+      for (const auto &binding : dyn->Trait.Bindings)
+        if (contains(binding.Value))
+          return true;
     if (auto shape = std::dynamic_pointer_cast<ShapeType>(
             current->getSoulType())) {
       for (const auto &argument : shape->GenericArgs) {
@@ -663,6 +678,87 @@ bool Sema::preservesIndirectionWriteMonotonicity(
   return true;
 }
 
+// The read-only return transfer planner and normal coercion must agree.
+// Only use an already resolved declaration and an existing implementation.
+bool Sema::hasOrdinaryDynImpl(const DynTraitType &target,
+                              const std::shared_ptr<Type> &source) const {
+  const auto &ref = target.Trait;
+  if (!ref.Declaration || !ref.Bindings.empty())
+    return false;
+  auto inner = source;
+  while (inner && inner->isPointer())
+    inner = inner->getPointeeType();
+  return inner && (inner->isShape() || inner->typeKind == Type::Primitive) &&
+         ImplMap.count(inner->getSoulName() + "@" + ref.Declaration->Name);
+}
+
+// Type formation only. A complete schema does not authorize dispatch.
+std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
+    const std::shared_ptr<DynTraitType> &type, bool diagnose) {
+  const auto &ref = type->Trait;
+  const auto *decl = ref.Declaration ? ref.Declaration
+                                    : findVisibleTraitDecl(ref.Name, ref.NameLoc);
+  if (!decl) {
+    if (diagnose)
+      DiagnosticEngine::report(ref.NameLoc, DiagID::ERR_UNDEFINED_TYPE, ref.Name);
+    return nullptr;
+  }
+  auto reject = [&](SourceLocation loc, const std::string &reason) {
+    if (diagnose)
+      DiagnosticEngine::report(loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
+                               ref.Name, ref.Name, reason);
+    return nullptr;
+  };
+  if (!decl->GenericParams.empty())
+    return reject(ref.NameLoc, "generic traits are not object-safe");
+
+  using Binding = DynTraitType::Reference::Binding;
+  std::map<std::string, const Binding *> byName;
+  for (const auto &item : decl->AssociatedTypes)
+    byName.emplace(item.Name, nullptr);
+  for (const auto &binding : ref.Bindings) {
+    if (binding.Name.empty())
+      return reject(binding.TypeBegin, "expected a named associated type binding");
+    auto slot = byName.find(binding.Name);
+    if (slot == byName.end())
+      return reject(binding.NameBegin, "unknown associated type '" + binding.Name + "'");
+    if (slot->second) {
+      reject(binding.NameBegin, "duplicate binding for '" + binding.Name + "'");
+      if (diagnose)
+        DiagnosticEngine::report(slot->second->NameBegin, DiagID::NOTE_GENERIC,
+                                 "first binding is here");
+      return nullptr;
+    }
+    if (auto *name = dynamic_cast<ShapeType *>(binding.Value.get());
+        name && name->Name == "_")
+      return reject(binding.TypeBegin, "expected an explicit associated type");
+    slot->second = &binding;
+  }
+
+  auto result = std::make_shared<DynTraitType>(*type);
+  auto &resolved = result->Trait;
+  resolved.Declaration = decl;
+  resolved.Bindings.clear();
+  for (const auto &item : decl->AssociatedTypes) {
+    auto *binding = byName.at(item.Name);
+    if (!binding)
+      return reject(ref.NameLoc, "missing binding for '" + item.Name + "'");
+    if (item.IsPer)
+      return reject(binding->NameBegin, "per type is not supported on dyn traits");
+    resolved.Bindings.push_back(*binding);
+    // Bind the type tree in its lexical module, without instantiating an
+    // implementation or reducing a nominal type to its layout.
+    const auto *scope = getLexicalModule(binding->TypeBegin);
+    auto syntax = binding->Value->toSyntax(binding->TypeBegin, binding->TypeEnd);
+    auto bound = bindGenericSourceTypeSyntax(
+        syntax, {}, scope ? scope->SourceModule : CurrentModule, true);
+    if (!bound)
+      return reject(binding->TypeBegin, "cyclic associated type binding");
+    resolved.Bindings.back().Value = Type::fromSyntax(bound);
+  }
+  return result;
+}
+
 std::string Sema::resolveType(const std::string &Type, bool force) {
   // This is a legacy/source-less entry point.  All semantic alias and
   // projection resolution happens in the object overload below.
@@ -679,6 +775,12 @@ std::shared_ptr<toka::Type> Sema::resolveType(std::shared_ptr<toka::Type> type,
   SyntaxOrigin origin = (CurrentModule && CurrentModule->IsInterface) ? SyntaxOrigin::TKIImport : SyntaxOrigin::Generated;
   recordHandleGrammarAudit(type, origin, {FormationPhase::IntermediateLowering},
                            "", "", "", SourceLocation(), false, fnId);
+
+  if (auto dyn = std::dynamic_pointer_cast<DynTraitType>(type)) {
+    if (auto resolved = resolveDynTraitType(dyn, false))
+      return resolved;
+    return type;
+  }
 
   if (auto ptr = std::dynamic_pointer_cast<toka::PointerType>(type)) {
     auto inner = resolveType(ptr->getPointeeType(), false);
@@ -1713,46 +1815,8 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
     }
   }
 
-  // Dynamic Trait Coercion (Unsizing)
-  // Check if Target is "dyn @Trait"
-  if (auto tShape = std::dynamic_pointer_cast<toka::ShapeType>(T)) {
-    std::string tName = tShape->Name;
-    if (tName.size() >= 4 && tName.substr(0, 3) == "dyn") {
-      std::string traitName = "";
-      if (tName.rfind("dyn @", 0) == 0)
-        traitName = tName.substr(5);
-      else if (tName.rfind("dyn@", 0) == 0)
-        traitName = tName.substr(4);
-
-      if (!traitName.empty()) {
-        // Get Soul Type Name from Source
-        std::string sName = "";
-        auto inner = S;
-        // Strip pointers to find soul
-        while (inner->isPointer()) {
-          if (auto ptr = std::dynamic_pointer_cast<toka::PointerType>(inner))
-            inner = ptr->getPointeeType();
-          else
-            break;
-        }
-
-        if (auto sPrim = std::dynamic_pointer_cast<toka::PrimitiveType>(inner))
-          sName = sPrim->Name;
-        else if (auto sShape =
-                     std::dynamic_pointer_cast<toka::ShapeType>(inner))
-          sName = sShape->Name;
-
-        if (!sName.empty()) {
-          TraitDecl *trait =
-              findVisibleTraitDecl(traitName, SourceLocation());
-          std::string implKey =
-              sName + "@" + canonicalTraitName(traitName, trait);
-          if (ImplMap.count(implKey))
-            return true;
-        }
-      }
-    }
-  }
+  if (auto *dyn = dynamic_cast<DynTraitType *>(T.get()))
+    return hasOrdinaryDynImpl(*dyn, S);
 
   auto primT = std::dynamic_pointer_cast<toka::PrimitiveType>(T);
   auto primS = std::dynamic_pointer_cast<toka::PrimitiveType>(S);
@@ -1915,13 +1979,6 @@ bool Sema::isTypeCompatible(std::shared_ptr<toka::Type> Target,
   }
 
 
-
-  // NOTE: Trait coercion (dyn) is omitted for briefness/complexity, will
-  // rely upon resolveType logic or add later. The original string logic had
-  // it. For Coexistence, we might skip it if not used in current tests, OR
-  // add it. Original logic checked string "dyn". `Type::fromString` parses
-  // "dyn Shape" as ShapeType("dyn Shape")? No, `dyn @Shape`. `fromString`
-  // fallback: ShapeType("dyn @Shape"). So we can check name.
 
   // Use core compatibility (Source flows to Target)
   return S->isCompatibleWith(*T);

@@ -928,7 +928,7 @@ private:
   callableDeclarationGenericNames(const FunctionDecl *function) const;
   TypeSyntaxPtr bindGenericSourceTypeSyntax(
       TypeSyntaxPtr syntax, const std::set<std::string> &parameters,
-      const Module *sourceModule = nullptr);
+      const Module *sourceModule = nullptr, bool bindNominalAliases = false);
   GenericValueContractPtr makeGenericValueContract(
       TypeSyntaxPtr syntax, const std::set<std::string> &parameters,
       const Module *sourceModule = nullptr);
@@ -1527,8 +1527,10 @@ private:
   PartialMovePlan admittedPartialMovePlan(const SymbolInfo &info);
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
-  std::string getDynTraitName(const std::string &typeName) const;
-  std::string getDynTraitName(std::shared_ptr<toka::Type> type) const;
+  bool hasOrdinaryDynImpl(const DynTraitType &target,
+                          const std::shared_ptr<Type> &source) const;
+  std::shared_ptr<DynTraitType> resolveDynTraitType(
+      const std::shared_ptr<DynTraitType> &type, bool diagnose);
   bool validateDynTraitObjectSafety(const std::string &traitName,
                                     SourceLocation loc);
   bool validateDynTraitObjectSafetyInType(const std::string &typeName,

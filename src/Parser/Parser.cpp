@@ -446,8 +446,9 @@ bool usesVoidOutsideRawPointee(const TypeSyntaxPtr &syntax,
 
 class TypeSyntaxBuilder {
 public:
-  explicit TypeSyntaxBuilder(const std::vector<Token> &tokens)
-      : Tokens(tokens) {}
+  explicit TypeSyntaxBuilder(const std::vector<Token> &tokens,
+                             std::vector<TypeSyntaxPtr> *applications = nullptr)
+      : Tokens(tokens), Applications(applications) {}
 
   TypeSyntaxPtr parse() {
     if (Tokens.empty())
@@ -471,6 +472,7 @@ public:
 
 private:
   const std::vector<Token> &Tokens;
+  std::vector<TypeSyntaxPtr> *Applications;
   size_t Pos = 0;
   bool InvalidDyn = false;
 
@@ -683,6 +685,8 @@ private:
       return invalid();
 
     auto endOf = [](const Token &token) {
+      if (!token.Loc.isValid())
+        return SourceLocation();
       return SourceLocation(token.Loc.getRawEncoding() +
                             canonicalTypeTokenText(token).size());
     };
@@ -709,7 +713,10 @@ private:
     } while (match(TokenType::Comma));
     if (!match(TokenType::Greater))
       return invalid();
-    return TypeSyntax::dynTrait(std::move(trait), dyn.Loc, Tokens[Pos - 1].Loc);
+    auto result = TypeSyntax::dynTrait(std::move(trait), dyn.Loc, Tokens[Pos - 1].Loc);
+    if (Applications)
+      Applications->push_back(result);
+    return result;
   }
 
   TypeSyntaxPtr parseNamedApplication(bool includePathSuffix,
@@ -918,6 +925,14 @@ private:
 
 } // namespace
 
+TypeSyntaxPtr Parser::parseCanonicalType(const std::string &text) {
+  auto tokens = Lexer(text.c_str()).tokenize();
+  tokens.pop_back(); // EOF
+  for (auto &token : tokens)
+    token.Loc = {}; // Serialized text has no location in the caller's file.
+  return TypeSyntaxBuilder(tokens).parse();
+}
+
 TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
                                       bool stopAtConstructor,
                                       bool stopAtExpression,
@@ -1090,7 +1105,7 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
     }
   }
 
-  TypeSyntaxPtr syntax = TypeSyntaxBuilder(tokens).parse();
+  auto syntax = TypeSyntaxBuilder(tokens, &m_DynTraitApplications).parse();
   std::function<void(const TypeSyntaxPtr &)> checkPostfixNullablePayload =
       [&](const TypeSyntaxPtr &node) {
         if (!node)
@@ -1103,9 +1118,10 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
               node->End, DiagID::ERR_SAFE_NULLABLE_PAYLOAD_REMOVED, "?");
         }
         checkPostfixNullablePayload(node->Subject);
-        if (node->Trait)
+        if (node->Trait) {
           for (const auto &binding : node->Trait->Bindings)
             checkPostfixNullablePayload(binding.Value);
+        }
         checkPostfixNullablePayload(node->Result);
         for (const auto &elem : node->Elements)
           checkPostfixNullablePayload(elem);
@@ -1383,6 +1399,7 @@ std::unique_ptr<Module> Parser::parseModule() {
         synchronize();
     }
   }
+  module->DynTraitApplications = std::move(m_DynTraitApplications);
   return module;
 }
 
