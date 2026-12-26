@@ -202,9 +202,7 @@ static std::string exactSymbolEncoding(const std::string &identity) {
   return result;
 }
 
-static std::string genericFunctionCodegenName(const Module &M,
-                                              const FunctionDecl &fn) {
-  std::string identity = "toka.generic-function.v1;";
+static void appendDefiningModuleIdentity(std::string &identity, const Module &M) {
   if (M.ShadowCoordinateKnown && !M.ShadowCrateId.empty() &&
       !M.ShadowLogicalModulePath.empty()) {
     appendStableIdentityPart(identity, "resolver");
@@ -218,6 +216,12 @@ static std::string genericFunctionCodegenName(const Module &M,
     appendStableIdentityPart(identity, "source");
     appendStableIdentityPart(identity, toka::PathUtils::canonicalize(path));
   }
+}
+
+static std::string genericFunctionCodegenName(const Module &M,
+                                              const FunctionDecl &fn) {
+  std::string identity = "toka.generic-function.v1;";
+  appendDefiningModuleIdentity(identity, M);
   appendStableIdentityPart(identity, fn.Name);
   appendStableIdentityPart(identity, std::to_string(fn.GenericParams.size()));
   for (const auto &param : fn.GenericParams) {
