@@ -4109,8 +4109,13 @@ void Sema::declareGlobals(Module &M) {
   for (auto &Trait : M.Traits) {
     DeclarationLexicalScopes[Trait.get()] = &ms;
     Trait->DefinitionId = definitionIdentity(M, "toka.trait.v1;", Trait->Name);
-    if (Trait->Name == "PlaceIterator" && isTrustedCoreTraitsModule(M))
-      m_CorePlaceIteratorTrait = Trait.get();
+    if (isTrustedCoreTraitsModule(M)) {
+      if (Trait->Name == "PlaceIterator")
+        m_CorePlaceIteratorTrait = Trait.get();
+      if (Trait->Name == "Encap" || Trait->Name == "Copy" ||
+          Trait->Name == "Callable" || Trait->Name == "PlaceIterator")
+        m_NonDispatchableProtocols.insert(Trait.get());
+    }
     if (Trait->Name == "Clone" || Trait->Name == "Drop") {
       DiagnosticEngine::report(getLoc(Trait.get()), DiagID::ERR_GENERIC_SEMA,
                                "the legacy @Clone and @Drop facets are removed");

@@ -19,70 +19,93 @@
 
 namespace toka {
 
-static bool typeMentionsSelf(const std::string &typeName) {
-  const std::string &type = typeName;
-  size_t pos = 0;
-  while ((pos = type.find("Self", pos)) != std::string::npos) {
-    bool startOk = pos == 0 ||
-                   (!std::isalnum(static_cast<unsigned char>(type[pos - 1])) &&
-                    type[pos - 1] != '_');
-    size_t end = pos + 4;
-    bool endOk =
-        end >= type.size() ||
-        (!std::isalnum(static_cast<unsigned char>(type[end])) &&
-         type[end] != '_');
-    if (startOk && endOk)
+namespace {
+
+template <typename Predicate>
+bool anyTypeNode(const TypeSyntaxPtr &node, const Predicate &matches) {
+  if (!node)
+    return false;
+  if (matches(*node) || anyTypeNode(node->Subject, matches) ||
+      anyTypeNode(node->Result, matches))
+    return true;
+  for (const auto &arg : node->Arguments)
+    if (anyTypeNode(arg.Type, matches))
       return true;
-    pos = end;
-  }
+  for (const auto &elem : node->Elements)
+    if (anyTypeNode(elem, matches))
+      return true;
+  for (const auto &field : node->Fields)
+    if (anyTypeNode(field.Type, matches))
+      return true;
+  if (node->Trait)
+    for (const auto &item : node->Trait->Bindings)
+      if (anyTypeNode(item.Value, matches))
+        return true;
   return false;
 }
 
-bool Sema::validateDynTraitObjectSafety(const std::string &traitName,
+} // namespace
+
+bool Sema::validateDynTraitObjectSafety(const DynTraitType &view,
                                         SourceLocation loc) {
-  const std::string family = getTraitFamilyName(traitName);
-  if (family == "Encap" || family == "Copy") {
-    DiagnosticEngine::report(
-        loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE, family, family,
-        "compiler-known policy and Copy markers have no dynamic method dictionary");
-    HasError = true;
-    return false;
-  }
-
-  TraitDecl *trait = findVisibleTraitDecl(traitName, loc);
+  const auto &ref = view.Trait;
+  const auto *trait = ref.Declaration ? ref.Declaration
+                                      : findVisibleTraitDecl(ref.Name, loc);
   if (!trait)
-    return true;
-
+    return true; // Visibility lookup reports unknown names.
   auto fail = [&](const std::string &reason) {
-    SourceLocation reportLoc = loc.isValid() ? loc : trait->Loc;
-    DiagnosticEngine::report(reportLoc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
-                             trait->Name, trait->Name, reason);
+    DiagnosticEngine::report(loc.isValid() ? loc : trait->Loc,
+                             DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE,
+                             trait->Name, ref.Name, reason);
     HasError = true;
     return false;
   };
-
+  if (m_NonDispatchableProtocols.count(trait))
+    return fail("compiler protocols do not provide a borrowed method dictionary");
   if (!trait->GenericParams.empty())
-    return fail("generic traits are not yet object-safe");
-  if (!trait->AssociatedTypes.empty())
-    return fail("missing binding for '" + trait->AssociatedTypes.front().Name + "'");
-
-  for (const auto &method : trait->Methods) {
-    if (method->Effect == EffectKind::Async)
-      return fail("async trait methods are not object-safe; dynamic dispatch is not supported");
-    if (!method->GenericParams.empty())
-      return fail("method '" + method->Name + "' is generic");
-    if (typeMentionsSelf(method->ReturnType))
-      return fail("method '" + method->Name +
-                  "' mentions Self in its return type");
-    for (const auto &arg : method->Args) {
-      if (arg.Name == "self")
-        continue;
-      if (typeMentionsSelf(arg.Type))
-        return fail("method '" + method->Name +
-                    "' mentions Self outside the receiver");
-    }
+    return fail("generic traits are not object-safe");
+  std::set<std::string> inherited;
+  for (const auto &bound : trait->SelfTraitBounds)
+    if (auto *base = findVisibleTraitDecl(bound, trait->Loc))
+      for (const auto &item : base->AssociatedTypes)
+        inherited.insert(item.Name);
+  for (const auto &item : trait->AssociatedTypes) {
+    if (item.IsPer)
+      return fail("per type is not supported on dyn traits");
+    if (ref.Bindings.empty())
+      return fail("missing binding for '" + item.Name + "'");
+    inherited.erase(item.Name);
   }
 
+  auto unsafeType = [&](const TypeSyntaxPtr &syntax) {
+    return anyTypeNode(syntax, [&](const TypeSyntax &node) {
+      return (node.NodeKind == TypeSyntax::Kind::Named &&
+              (node.Text == "Self" || inherited.count(node.Text))) ||
+             (node.NodeKind == TypeSyntax::Kind::AssociatedProjection &&
+              inherited.count(node.MemberName));
+    });
+  };
+  for (const auto &method : trait->Methods) {
+    const std::string label = "method '" + method->Name + "' ";
+    if (method->Effect != EffectKind::None)
+      return fail(label + "is asynchronous");
+    if (!method->GenericParams.empty())
+      return fail(label + "is generic");
+    if (method->Args.empty() || method->Args.front().Name != "self")
+      return fail(label + "has no receiver");
+    const auto &self = method->Args.front();
+    if (self.IsCeded)
+      return fail(label + "consumes its receiver with 'cede self'");
+    if (self.IsInit || self.IsValueBlocked || !self.TypeSyntax ||
+        self.TypeSyntax->NodeKind != TypeSyntax::Kind::Named ||
+        self.TypeSyntax->Text != "Self")
+      return fail(label + "requires a receiver other than self or self#");
+    if (unsafeType(method->ReturnTypeSyntax))
+      return fail(label + "uses Self or a prerequisite associated type in its result");
+    for (size_t i = 1; i < method->Args.size(); ++i)
+      if (unsafeType(method->Args[i].TypeSyntax))
+        return fail(label + "uses Self or a prerequisite associated type in a parameter");
+  }
   return true;
 }
 
@@ -101,16 +124,19 @@ bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
   if (auto *dyn = dynamic_cast<DynTraitType *>(type.get())) {
     // Applications have their own formation check, including dormant bodies.
     return !dyn->Trait.Bindings.empty() ||
-           validateDynTraitObjectSafety(dyn->Trait.Name, loc);
+           validateDynTraitObjectSafety(*dyn, loc);
   }
 
   if (type->isPointer()) {
     ok = validateDynTraitObjectSafetyInType(type->getPointeeType(), loc) && ok;
   }
 
-  if (auto arr = std::dynamic_pointer_cast<toka::ArrayType>(type)) {
-    ok = validateDynTraitObjectSafetyInType(arr->ElementType, loc) && ok;
-  }
+  if (auto element = type->getArrayElementType())
+    ok = validateDynTraitObjectSafetyInType(element, loc) && ok;
+  if (auto *wrapper = dynamic_cast<UninitType *>(type.get()))
+    ok = validateDynTraitObjectSafetyInType(wrapper->InnerType, loc) && ok;
+  if (auto *outcome = dynamic_cast<MissOutcomeType *>(type.get()))
+    ok = validateDynTraitObjectSafetyInType(outcome->PayloadType, loc) && ok;
 
   if (auto fn = std::dynamic_pointer_cast<toka::FunctionType>(type)) {
     for (const auto &param : fn->ParamTypes) {
@@ -127,6 +153,12 @@ bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
   }
 
   if (auto shape = std::dynamic_pointer_cast<toka::ShapeType>(type)) {
+    if (shape->SourceSyntax) {
+      for (const auto &field : shape->SourceSyntax->Fields)
+        ok = validateDynTraitObjectSafetyInType(Type::fromSyntax(field.Type), loc) && ok;
+      for (const auto &element : shape->SourceSyntax->Elements)
+        ok = validateDynTraitObjectSafetyInType(Type::fromSyntax(element), loc) && ok;
+    }
     for (const auto &arg : shape->GenericArgs) {
       ok = validateDynTraitObjectSafetyInType(arg, loc) && ok;
     }
@@ -141,7 +173,7 @@ void Sema::checkDynTraitApplications(Module &M) {
   for (const auto &syntax : M.DynTraitApplications) {
     auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
     auto resolved = resolveDynTraitType(type, true);
-    if (resolved) {
+    if (resolved && validateDynTraitObjectSafety(*resolved, syntax->Trait->NameLoc)) {
       // Check RHS leaves at their use sites, never the serialized assignment.
       auto checkName = [&](auto &&self, const TypeSyntaxPtr &node) -> void {
         if (!node)
@@ -290,7 +322,7 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                         ? nullptr
                         : findVisibleTraitDecl(traitName, Met->Loc);
     if (TD) {
-      if (!validateDynTraitObjectSafety(traitName, Met->Loc))
+      if (!validateDynTraitObjectSafety(DynTraitType({traitName, Met->Loc, {}, TD, {}}), Met->Loc))
         return toka::Type::fromString("unknown");
       for (auto &M : TD->Methods) {
         if (M->Name == Met->Method) {

@@ -1541,8 +1541,8 @@ private:
                           const std::shared_ptr<Type> &source) const;
   std::shared_ptr<DynTraitType> resolveDynTraitType(
       const std::shared_ptr<DynTraitType> &type, bool diagnose);
-  bool validateDynTraitObjectSafety(const std::string &traitName,
-                                    SourceLocation loc);
+  bool validateDynTraitObjectSafety(const DynTraitType &view, SourceLocation loc);
+  std::set<const TraitDecl *> m_NonDispatchableProtocols;
   bool validateDynTraitObjectSafetyInType(const std::string &typeName,
                                           SourceLocation loc);
   bool validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
