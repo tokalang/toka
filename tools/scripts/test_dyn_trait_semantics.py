@@ -266,6 +266,36 @@ fn touch(r#: V) -> i32 { return r#.update() }
                      " { return r.get() }" + MAIN), code
 
 
+def ordinary_calls():
+    common = """trait @R {
+    pub fn get(self) -> i32
+}
+shape X(val: i32)
+impl X@R {
+    pub fn get(self) -> i32 { return self.val }
+}
+"""
+    main = """fn main() -> i32 {
+    auto x = X(val = 37)
+    return run(x) - 37
+}
+"""
+    yield "free", common + "fn run(x: dyn @R) -> i32 { return x.get() }\n" + main
+    yield "free alias", common + "alias V = dyn @R\nfn run(x: V) -> i32 { return x.get() }\n" + main
+    member = """shape Client()
+impl Client {
+    pub fn run(self, x: dyn @R) -> i32 { return x.get() }
+}
+""" + main.replace("return run(x)", "auto h = Client()\n    return h.run(x)")
+    yield "member", common + member
+    yield "member alias", common + "alias V = dyn @R\n" + member.replace("dyn @R", "V")
+    yield "dictionary", common + """trait @Client {
+    pub fn run(self, x: dyn @R) -> i32
+}
+fn call(h: dyn @Client, x: X) -> i32 { return h.run(x) }
+""" + MAIN
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -277,19 +307,24 @@ def main():
     env.update(TOKA_LIB=str(ROOT / "lib"), TOKA_USE_LIB_CACHE="0")
     results = []
 
-    def check(cwd, name, source, expected):
+    def check(cwd, name, source, expected, *, ordinary=False):
         path = cwd / "main.tk"
         path.write_text(source, encoding="utf-8")
         modes = [("--check-only",)]
-        if args.all_modes or name == "real call":
+        if ordinary:
+            modes.extend([("-c", "--emit-interface", "-o", "test.o"),
+                          ("--emit-llvm", "--emit-interface", "-o", "test.ll")])
+        elif args.all_modes or name == "real call":
             modes.extend([("-c", "-o", "test.o"), ("--emit-llvm", "-o", "test.ll")])
         for flags in modes:
             cmd = [str(tokac), "--diagnostics-json", *flags, "-I", ".", path.name]
+            existing = set(cwd.iterdir())
             run = subprocess.run(cmd, cwd=cwd, env=env, text=True,
                                  capture_output=True, timeout=90)
             # Even valid bound views may only be checked until lowering is ready.
             code = expected
-            if flags[0] != "--check-only" and not expected.startswith("E"):
+            emit = ordinary and name == "free" and flags[0] != "--check-only"
+            if flags[0] != "--check-only" and not expected.startswith("E") and not emit:
                 code = "E0617"
             diagnostics = json.loads(run.stdout)["diagnostics"]
             errors = [d["code"] for d in diagnostics if d["severity"] == "error"]
@@ -297,11 +332,16 @@ def main():
             if (run.returncode != int(code.startswith("E")) or
                     errors != ([code] if code.startswith("E") else []) or
                     (code and code not in codes) or
-                    any((cwd / f).exists() for f in ("test.o", "test.ll", "test.tki"))):
+                    (emit and not (cwd / flags[-1]).is_file()) or
+                    (not emit and any(f.suffix in (".o", ".ll", ".tki")
+                                      for f in set(cwd.iterdir()) - existing))):
                 raise RuntimeError(f"{name} {flags}: {run.returncode} {diagnostics} {run.stderr}")
             results.append(dict(name=name, flags=flags, exit=run.returncode,
                                 diagnostics=diagnostics))
 
+    for name, source in ordinary_calls():
+        with tempfile.TemporaryDirectory() as work:
+            check(Path(work), name, source, "", ordinary=True)
     for name, source, expected in cases():
         with tempfile.TemporaryDirectory() as work:
             check(Path(work), name, source, expected)

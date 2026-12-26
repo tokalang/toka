@@ -1539,7 +1539,8 @@ private:
                               const std::shared_ptr<Type> &source);
   bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
                        Expr *arg, const std::shared_ptr<Type> &source,
-                       const std::shared_ptr<Type> &target, bool writable);
+                       const std::shared_ptr<Type> &target, bool writable,
+                       const TypeSyntaxPtr &freeFormal = {});
   bool validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc);
   std::shared_ptr<FunctionDecl> specializeDynMethod(
       const DynTraitType &view, const FunctionDecl &method);

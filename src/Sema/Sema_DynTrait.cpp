@@ -365,7 +365,8 @@ const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
 bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
                            size_t index, Expr *arg,
                            const std::shared_ptr<Type> &source,
-                           const std::shared_ptr<Type> &target, bool writable) {
+                           const std::shared_ptr<Type> &target, bool writable,
+                           const TypeSyntaxPtr &freeFormal) {
   auto view = std::dynamic_pointer_cast<DynTraitType>(target);
   if (!view)
     return true;
@@ -377,7 +378,6 @@ bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
         view->schemaIdentity() != forwarded->schemaIdentity() ||
         (writable && !forwarded->IsWritable))
       return false;
-    deferDynLowering(*view, arg->Loc);
   } else {
     impl = matchDynImpl(*view, actual);
     if (!impl)
@@ -392,6 +392,10 @@ bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
     if (CurrentScope->findSymbolByID(path.RootID, info))
       info->HasBeenMutated = true;
   }
+  // Only a directly written dyn formal on a free call packs a concrete
+  // argument today. Aliases, forwarding and both method paths need lowering.
+  if (forwarded || !freeFormal || !freeFormal->Trait)
+    deferDynLowering(*view, arg->Loc);
   plans[index] = {view, actual, impl, path, forwarded != nullptr, writable};
   return true;
 }

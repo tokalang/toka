@@ -14604,12 +14604,15 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
         paramIsHatted && paramIsRebindable && paramType && argType &&
         paramType->isRawPointer() && argType->isRawPointer() &&
         paramType->IsNullable != argType->IsNullable;
+    const auto &freeFormal = Fn && i < Fn->Args.size() ? Fn->Args[i].TypeSyntax
+                           : Ext && i < Ext->Args.size() ? Ext->Args[i].TypeSyntax
+                                                        : nullptr;
     const bool legacyTypeMismatch =
         morphologyValid && !diagnosedNull && !consumingFunctionToDyn &&
         !(paramType && paramType->typeKind == Type::DynTrait && lacksPayloadCapability) &&
         (!isTypeCompatible(paramType, argType) ||
          !planDynArgument(Call->DynArguments, i, Call->Args[i].get(), argType,
-                          paramType, paramIsValueMutable) ||
+                          paramType, paramIsValueMutable, freeFormal) ||
          rebindableRawOuterNullMismatch);
     if (d3ObservationInput && i == 0)
       d3LegacyTypeMismatch = legacyTypeMismatch;
