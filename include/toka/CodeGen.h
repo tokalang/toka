@@ -21,6 +21,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include <optional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -458,6 +459,10 @@ private:
   PhysEntity genInitStructExpr(const InitStructExpr *expr);
   PhysEntity genAnonymousRecordExpr(const AnonymousRecordExpr *expr);
   static const VariableExpr *concretePayloadCaptureVariable(const Expr *expr);
+  std::optional<PhysEntity> genDynMethodCall(const MethodCallExpr *expr,
+                                              llvm::Value *objVal);
+  llvm::Value *packDynArgument(const std::string &targetArgType,
+                               const Expr *argExpr, llvm::Value *val);
   PhysEntity genMethodCall(const MethodCallExpr *expr);
   PhysEntity genCallExpr(const CallExpr *expr);
   PhysEntity genPostfixExpr(const PostfixExpr *expr);
