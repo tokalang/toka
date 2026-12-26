@@ -41,7 +41,7 @@ public:
 
 private:
   std::vector<TypeSyntaxPtr> m_DynTraitApplications;
-  std::vector<TypeSyntaxPtr> m_WrittenTypeUses;
+  std::vector<Module::WrittenTypeUse> m_WrittenTypeUses;
   std::vector<std::string> m_TypeParameters;
   const std::vector<Token> &m_Tokens;
   size_t m_Pos;

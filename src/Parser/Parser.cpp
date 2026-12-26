@@ -1141,7 +1141,7 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
             checkPostfixNullablePayload(arg.Type);
         }
       };
-  m_WrittenTypeUses.push_back(syntax);
+  m_WrittenTypeUses.push_back({syntax, {m_TypeParameters.begin(), m_TypeParameters.end()}});
   checkPostfixNullablePayload(syntax);
   if (syntax && syntax->NodeKind == TypeSyntax::Kind::Invalid) {
     for (size_t index = 1; index < tokens.size(); ++index) {

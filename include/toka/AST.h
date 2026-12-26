@@ -3067,7 +3067,11 @@ public:
   // Also covers types in uninstantiated bodies and source-hidden declarations.
   std::vector<TypeSyntaxPtr> DynTraitApplications;
   // Root uses include casts and dormant bodies that Sema may never instantiate.
-  std::vector<TypeSyntaxPtr> WrittenTypeUses;
+  struct WrittenTypeUse {
+    TypeSyntaxPtr Syntax;
+    std::set<std::string> TypeParameters;
+  };
+  std::vector<WrittenTypeUse> WrittenTypeUses;
   std::string SourcePath;
   std::string ResolvedPath;
   bool IsRootModule = false;

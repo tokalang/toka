@@ -5555,6 +5555,7 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
     }
     return std::make_shared<toka::RawPointerType>(baseTypeObj);
   } else if (auto *Met = dynamic_cast<MethodCallExpr *>(E)) {
+    Met->DynArguments.clear();
     Stage0TransactionFinalizer stage0TransactionFinalizer(*this, Met);
     // Receiver evaluation is part of the method call transaction. It can
     // itself contain successful consuming calls whose state must be restored

@@ -6555,6 +6555,18 @@ bool Sema::checkConsumingArgumentEscape(
     ASTNode *callSite,
     Expr *methodReceiver) {
   if (!argument) return true;
+  if (paramType && paramType->typeKind == Type::DynTrait && calleeFn &&
+      formalIndex < calleeFn->Args.size() && getDependencyPathString(argument).empty()) {
+    const auto &formal = calleeFn->Args[formalIndex];
+    for (const auto &route : calleeFn->ReturnContract.Routes) {
+      for (const auto &source : route.Sources) {
+        if (source.Root == formal.Name) {
+          error(argument, DiagID::ERR_BORROW_LIFETIME, calleeFn->Name, formal.Name);
+          return false;
+        }
+      }
+    }
+  }
   bool isCallerCeded = dynamic_cast<CedeExpr *>(argument) != nullptr;
   Expr *exactValue = argument;
   if (auto *cede = dynamic_cast<CedeExpr *>(argument))
@@ -9984,6 +9996,7 @@ void Sema::validateAtomicOrderingArguments(
 
 // Stage 5c: Object-Oriented Call Expression Check
 std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
+  Call->DynArguments.clear();
   Call->ResolvedCallable.reset();
 
   Stage0TransactionFinalizer stage0TransactionFinalizer(*this, Call);

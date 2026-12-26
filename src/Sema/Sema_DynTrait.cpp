@@ -202,8 +202,8 @@ bool Sema::checkDynTraitApplications(Module &M) {
   bool valid = true;
   // Some uses (including uninstantiated bodies) never reach checkExpr.
   // Check ordinary facets here too, before later passes can skip them.
-  for (const auto &root : M.WrittenTypeUses) {
-    anyTypeNode(root, [&](const TypeSyntax &node) {
+  for (const auto &use : M.WrittenTypeUses) {
+    anyTypeNode(use.Syntax, [&](const TypeSyntax &node) {
       if (node.Trait && node.Trait->Bindings.empty()) {
         const auto &ref = *node.Trait;
         DynTraitType view({ref.Name, ref.NameLoc, {}, ref.Declaration, {}});
@@ -270,13 +270,13 @@ bool Sema::checkDynTraitApplications(Module &M) {
   auto isBound = [](const TypeSyntax &node) {
     return node.Trait && !node.Trait->Bindings.empty();
   };
-  for (const auto &use : M.WrittenTypeUses) {
+  for (const auto &[use, parameters] : M.WrittenTypeUses) {
     if (!anyTypeNode(use, [&](const TypeSyntax &node) {
           return isBound(node) || (node.NodeKind == TypeSyntax::Kind::Named &&
                                    TypeAliasMap.count(node.Text));
         }))
       continue;
-    auto expanded = bindGenericSourceTypeSyntax(use, {}, &M);
+    auto expanded = bindGenericSourceTypeSyntax(use, parameters, &M);
     if (!expanded || !anyTypeNode(expanded, isBound))
       continue;
     if (isBound(*expanded) && allowed.count(use->Begin))
@@ -411,6 +411,8 @@ std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
                                ref.Name, ref.Name, reason);
     return nullptr;
   };
+  if (m_NonDispatchableProtocols.count(decl))
+    return reject(ref.NameLoc, "compiler protocols do not provide a borrowed method dictionary");
   if (!decl->GenericParams.empty())
     return reject(ref.NameLoc, "generic traits are not object-safe");
 
@@ -538,8 +540,8 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
       if (!validateDynTraitObjectSafety(*view, Met->Loc))
         return std::make_shared<UnresolvedType>("unknown");
       methodCallRollback.arm();
+      Met->ResolvedFn = nullptr;
       Met->DynDispatch.reset();
-      Met->DynArguments.clear();
       for (size_t slot = 0; slot < TD->Methods.size(); ++slot) {
         const auto &method = TD->Methods[slot];
         if (method->Name == Met->Method) {
@@ -920,13 +922,18 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                   "borrowed dyn method result requires a declared dependency");
             return std::make_shared<UnresolvedType>("unknown");
           }
-          for (const auto &dep : M->LifeDependencies) {
-            for (size_t i = 0; i < M->Args.size(); ++i) {
-              if (M->Args[i].Name != dep || M->Args[i].IsCeded)
+          for (const auto &route : M->ReturnContract.Routes) {
+            for (const auto &dep : route.Sources) {
+              auto formal = std::find_if(M->Args.begin(), M->Args.end(),
+                  [&](const auto &arg) { return arg.Name == dep.Root; });
+              if (formal == M->Args.end() || formal->IsCeded)
                 continue;
-              Expr *source = i ? Met->Args[i - 1].get() : Met->Object.get();
-              if (getDependencyPathString(source).empty()) {
-                error(Met, DiagID::ERR_BORROW_LIFETIME, M->Name, dep);
+              const size_t index = formal - M->Args.begin();
+              Expr *source = !index ? Met->Object.get()
+                           : index <= Met->Args.size() ? Met->Args[index - 1].get()
+                                                      : nullptr;
+              if (!source || getDependencyPathString(source).empty()) {
+                error(Met, DiagID::ERR_BORROW_LIFETIME, M->Name, dep.Root);
                 return std::make_shared<UnresolvedType>("unknown");
               }
             }
