@@ -1370,7 +1370,7 @@ TypeSyntaxPtr typeSyntaxFromType(const Type &type, SourceLocation begin,
       return applyTypeSyntaxAttributes(
           withoutOuterTypeAttributes(shape->SourceSyntax), type, begin, end);
     if (shape->Name.rfind("dyn @", 0) == 0)
-      syntax = TypeSyntax::dynTrait(shape->Name.substr(5), begin, end);
+      syntax = TypeSyntax::dynTrait({shape->Name.substr(5), begin, {}}, begin, end);
     else if (shape->GenericArgs.empty())
       syntax = TypeSyntax::named(shape->Name, begin, end);
     else {
@@ -1538,7 +1538,11 @@ std::shared_ptr<Type> Type::fromSyntax(const TypeSyntaxPtr &syntax) {
   }
 
   case TypeSyntax::Kind::DynTrait:
-    return std::make_shared<ShapeType>("dyn @" + syntax->Text);
+    {
+      auto shape = std::make_shared<ShapeType>(syntax->toCanonicalString());
+      shape->SourceSyntax = syntax;
+      return shape;
+    }
 
   case TypeSyntax::Kind::Function: {
     std::vector<std::shared_ptr<Type>> parameters;

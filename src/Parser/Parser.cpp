@@ -309,6 +309,9 @@ bool Parser::rejectTypePermissionPositions(const TypeSyntaxPtr &syntax,
     if (syntax->NodeKind == K::Array || syntax->NodeKind == K::Slice)
       subjectPosition = TypeSyntaxPosition::NonReturn;
     visit(syntax->Subject, subjectPosition);
+    if (syntax->Trait)
+      for (const auto &binding : syntax->Trait->Bindings)
+        visit(binding.Value, TypeSyntaxPosition::NonReturn);
     for (const auto &element : syntax->Elements) visit(element, TypeSyntaxPosition::NonReturn);
     for (const auto &field : syntax->Fields) visit(field.Type, TypeSyntaxPosition::NonReturn);
     for (const auto &argument : syntax->Arguments)
@@ -430,8 +433,12 @@ bool usesVoidOutsideRawPointee(const TypeSyntaxPtr &syntax,
         return true;
     }
     return false;
-  case TypeSyntax::Kind::Invalid:
   case TypeSyntax::Kind::DynTrait:
+    for (const auto &binding : syntax->Trait->Bindings)
+      if (usesVoidOutsideRawPointee(binding.Value))
+        return true;
+    return false;
+  case TypeSyntax::Kind::Invalid:
     return false;
   }
   return false;
@@ -446,7 +453,7 @@ public:
     if (Tokens.empty())
       return TypeSyntax::invalid("", SourceLocation(), SourceLocation());
     auto syntax = parseType();
-    if (syntax && Pos == Tokens.size())
+    if (syntax && !InvalidDyn && Pos == Tokens.size())
       return syntax;
     if (isLegacyPrefixArraySpelling()) {
       // `*[0]u8` is an older compiler-internal cast spelling still used by
@@ -465,6 +472,7 @@ public:
 private:
   const std::vector<Token> &Tokens;
   size_t Pos = 0;
+  bool InvalidDyn = false;
 
   bool atEnd() const { return Pos >= Tokens.size(); }
   const Token *peek() const { return atEnd() ? nullptr : &Tokens[Pos]; }
@@ -636,20 +644,7 @@ private:
         return TypeSyntax::invalid("dyn @", dyn.Loc,
                                    Pos ? Tokens[Pos - 1].Loc : dyn.Loc);
 
-      // A dyn facet is its own grammar: generic trait arguments and rejected
-      // associated-type bindings must reach Sema as one trait reference so it
-      // can produce the established object-safety diagnostic.  They are not
-      // ordinary type arguments of the enclosing `dyn` type.
-      const size_t traitBegin = Pos;
-      while (!atEnd())
-        take();
-      auto result = std::make_shared<TypeSyntax>(*TypeSyntax::dynTrait(
-          spelling(traitBegin, Pos), dyn.Loc, Tokens[Pos - 1].Loc));
-      // Preserve the existing canonical trait spelling, but also retain its
-      // structure so nested permission positions cannot hide in opaque text.
-      std::vector<Token> traitTokens(Tokens.begin() + traitBegin, Tokens.begin() + Pos);
-      result->Subject = TypeSyntaxBuilder(traitTokens).parse();
-      return result;
+      return parseDynTrait(dyn);
     }
     if (match(TokenType::KwFn)) {
       const Token &fn = Tokens[Pos - 1];
@@ -666,6 +661,55 @@ private:
     if (match(TokenType::LParen))
       return parseParenthesized(Tokens[Pos - 1]);
     return parseNamedApplication(true);
+  }
+
+  TypeSyntaxPtr parseDynTrait(const Token &dyn) {
+    const size_t start = Pos - 2;
+    auto invalid = [&]() {
+      InvalidDyn = true;
+      return TypeSyntax::invalid(spelling(start, Pos), dyn.Loc, Tokens[Pos - 1].Loc);
+    };
+    if (!check(TokenType::Identifier))
+      return invalid();
+    const auto &name = *take();
+    DynTraitSyntax trait{name.Text, name.Loc, {}};
+    if (!match(TokenType::GenericLT)) {
+      auto result = TypeSyntax::dynTrait(std::move(trait), dyn.Loc, name.Loc);
+      for (const auto &suffix : attachedTypePostfixes(name))
+        result = TypeSyntax::morphology(suffix, result, dyn.Loc, name.Loc, true);
+      return result;
+    }
+    if (name.HasWrite || name.IsBlocked)
+      return invalid();
+
+    auto endOf = [](const Token &token) {
+      return SourceLocation(token.Loc.getRawEncoding() +
+                            canonicalTypeTokenText(token).size());
+    };
+    do {
+      DynTraitSyntax::Binding binding;
+      if (check(TokenType::Identifier) && Pos + 1 < Tokens.size() &&
+          Tokens[Pos + 1].Kind == TokenType::Equal) {
+        const auto &key = *take();
+        if (key.HasWrite || key.IsBlocked)
+          return invalid();
+        binding.Name = key.Text;
+        binding.NameBegin = key.Loc;
+        binding.NameEnd = endOf(key);
+        take(); // '='
+      }
+      const size_t rhs = Pos;
+      binding.Value = parseType();
+      if (!binding.Value || binding.Value->NodeKind == TypeSyntax::Kind::Invalid ||
+          Pos == rhs)
+        return invalid();
+      binding.TypeBegin = Tokens[rhs].Loc;
+      binding.TypeEnd = endOf(Tokens[Pos - 1]);
+      trait.Bindings.push_back(std::move(binding));
+    } while (match(TokenType::Comma));
+    if (!match(TokenType::Greater))
+      return invalid();
+    return TypeSyntax::dynTrait(std::move(trait), dyn.Loc, Tokens[Pos - 1].Loc);
   }
 
   TypeSyntaxPtr parseNamedApplication(bool includePathSuffix,
@@ -972,7 +1016,7 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
           else if (tok.Kind == TokenType::RBrace)
             --braceBalance;
         } while (braceBalance > 0 && !check(TokenType::EndOfFile));
-        continue;
+        return TypeSyntax::invalid("dyn @{}", tokens.front().Loc, tokens.back().Loc);
       }
       if (!isDynTrait && !tokens.empty() && !allowAssociatedProjection)
         break;
@@ -1059,6 +1103,9 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
               node->End, DiagID::ERR_SAFE_NULLABLE_PAYLOAD_REMOVED, "?");
         }
         checkPostfixNullablePayload(node->Subject);
+        if (node->Trait)
+          for (const auto &binding : node->Trait->Bindings)
+            checkPostfixNullablePayload(binding.Value);
         checkPostfixNullablePayload(node->Result);
         for (const auto &elem : node->Elements)
           checkPostfixNullablePayload(elem);

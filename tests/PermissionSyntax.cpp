@@ -15,6 +15,9 @@ int main() {
     {"fn f() { auto x = 1 as i32# }", false},
     {"alias Bad = fn(i32#) -> i32", false},
     {"alias Bad = dyn @Reader<i32#>", false},
+    {"alias Bad = dyn @Reader<Item = i32#>", false},
+    {"alias Bad = dyn @Reader<Item = Pair<u8,[i32#;2]>>", false},
+    {"fn bad(r: dyn @Reader<Item = i32#>) {}", false},
     {"fn f(*#out#:i32) {}", true},
     {"alias View = &i32#", true},
     {"alias View = *#i32", true},
@@ -22,6 +25,8 @@ int main() {
     {"alias View = Slot<&i32#>", true},
     {"alias F = fn(&i32#) -> i32", true},
     {"alias View = dyn @Reader<&i32#>", true},
+    {"alias View = dyn @Reader<Item = &i32#>", true},
+    {"fn ok(r: dyn @Reader<Item = &i32#>) {}", true},
     {"alias F = fn#(i32) -> i32", true},
     {"alias F = dyn fn#(i32) -> i32", true},
     {"extern fn f() -> *i32#", true},
@@ -61,6 +66,6 @@ int main() {
   if (!writableSlotType || !writableSlotType->IsWritable ||
       writableSlotType->GenericArgs[0]->getPointeeType()->IsWritable ||
       slotType->equals(*writableSlotType)) return 4;
-  std::cout << "19 syntax cases; full reference-view substitution\n";
+  std::cout << cases.size() << " syntax cases; full reference-view substitution\n";
   return 0;
 }
