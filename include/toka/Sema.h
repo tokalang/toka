@@ -394,6 +394,7 @@ public:
   /// \brief Run semantic analysis on the module.
   /// \return true if success, false if errors found.
   bool checkModule(Module &M);
+  bool validateDynLoweringAvailability();
   // Read-only, replacement-stable prerequisite; never infers a storage owner
   // from @Send, a shape name, Drop presence or the current initializer.
   NativeClosedPayloadResult
@@ -1528,11 +1529,17 @@ private:
   void initializeProjectionFacts(SymbolInfo &info);
   void syncLegacyProjectionLiveness(SymbolInfo &info);
   void checkDynTraitApplications(Module &M);
+  void deferDynLowering(const DynTraitType &view, SourceLocation loc);
+  std::optional<std::pair<SourceLocation, std::string>> m_DeferredDyn;
+  bool m_HasBoundDyn = false;
   std::map<std::pair<std::string, std::string>, ImplDecl *> m_DynImpls;
   void indexDynImpl(const TraitDecl *trait, const std::shared_ptr<Type> &owner,
                     ImplDecl *impl);
   const ImplDecl *matchDynImpl(const DynTraitType &target,
                               const std::shared_ptr<Type> &source);
+  bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
+                       Expr *arg, const std::shared_ptr<Type> &source,
+                       const std::shared_ptr<Type> &target, bool writable);
   std::shared_ptr<FunctionDecl> specializeDynMethod(
       const DynTraitType &view, const FunctionDecl &method);
   void applyMethodDependencies(MethodCallExpr *Met, FunctionDecl *FD,
@@ -1541,7 +1548,7 @@ private:
                                 const std::shared_ptr<Type> &actual);
   static bool isStage1ConcreteMethodParameter(const FunctionDecl::Arg &arg);
   std::shared_ptr<Type> checkDynTraitCall(
-      MethodCallExpr *Met, const std::string &ObjType,
+      MethodCallExpr *Met, const std::shared_ptr<Type> &objectType,
       CallArgumentRollbackGuard &methodCallRollback,
       const std::shared_ptr<Type> &stage0PreMutationReceiverType,
       const std::optional<ExplicitCedePreparedFacts> &stage0PreMutationReceiverFacts,

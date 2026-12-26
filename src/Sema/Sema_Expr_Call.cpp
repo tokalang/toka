@@ -12665,7 +12665,7 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
   if (!directArgumentRollback)
     directArgumentRollback.emplace(*this, Call->Args,
                                    isGenericDirectCall || isTaskResultCall ||
-                                       directHasReceiverPoststate);
+                                       directHasReceiverPoststate || m_HasBoundDyn);
 
   // 5. Synthesize FunctionType
   // ParamTypes, ReturnType
@@ -14593,7 +14593,10 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
         paramType->IsNullable != argType->IsNullable;
     const bool legacyTypeMismatch =
         morphologyValid && !diagnosedNull && !consumingFunctionToDyn &&
+        !(paramType && paramType->typeKind == Type::DynTrait && lacksPayloadCapability) &&
         (!isTypeCompatible(paramType, argType) ||
+         !planDynArgument(Call->DynArguments, i, Call->Args[i].get(), argType,
+                          paramType, paramIsValueMutable) ||
          rebindableRawOuterNullMismatch);
     if (d3ObservationInput && i == 0)
       d3LegacyTypeMismatch = legacyTypeMismatch;

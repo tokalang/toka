@@ -167,6 +167,21 @@ bool Sema::validateDynTraitObjectSafetyInType(std::shared_ptr<toka::Type> type,
   return ok;
 }
 
+void Sema::deferDynLowering(const DynTraitType &view, SourceLocation loc) {
+  if (!m_DeferredDyn)
+    m_DeferredDyn.emplace(loc, view.Trait.Name);
+}
+
+bool Sema::validateDynLoweringAvailability() {
+  if (!m_DeferredDyn)
+    return true;
+  const auto &[loc, name] = *m_DeferredDyn;
+  DiagnosticEngine::report(loc, DiagID::ERR_DYN_TRAIT_NOT_OBJECT_SAFE, name, name,
+                           "this borrowed dispatch ABI is not yet available for code generation");
+  HasError = true;
+  return false;
+}
+
 void Sema::checkDynTraitApplications(Module &M) {
   // Until call and ABI validation is available, no application may reach
   // lowering. Include aliases, externs and uninstantiated generic bodies.
@@ -260,6 +275,40 @@ const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
       return nullptr;
   }
   return impl;
+}
+
+bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
+                           size_t index, Expr *arg,
+                           const std::shared_ptr<Type> &source,
+                           const std::shared_ptr<Type> &target, bool writable) {
+  auto view = std::dynamic_pointer_cast<DynTraitType>(target);
+  if (!view)
+    return true;
+  auto actual = resolveType(source);
+  auto *forwarded = dynamic_cast<DynTraitType *>(actual.get());
+  const ImplDecl *impl = nullptr;
+  if (forwarded) {
+    if (!view->Trait.Declaration || !forwarded->Trait.Declaration ||
+        view->schemaIdentity() != forwarded->schemaIdentity() ||
+        (writable && !forwarded->IsWritable))
+      return false;
+    deferDynLowering(*view, arg->Loc);
+  } else {
+    impl = matchDynImpl(*view, actual);
+    if (!impl)
+      return false;
+  }
+  auto path = canonicalizeAccessPath(makeAccessPath(arg));
+  if (writable && (!path || !getAccessCapability(arg, true).PayloadWritable ||
+                   !getAccessCapability(arg).PayloadWritable))
+    return false;
+  if (writable && path.RootID) {
+    SymbolInfo *info = nullptr;
+    if (CurrentScope->findSymbolByID(path.RootID, info))
+      info->HasBeenMutated = true;
+  }
+  plans[index] = {view, actual, impl, path, forwarded != nullptr, writable};
+  return true;
 }
 
 // The read-only return transfer planner and normal coercion must agree.
@@ -407,41 +456,66 @@ bool Sema::isStage1ConcreteMethodParameter(const FunctionDecl::Arg &arg) {
 }
 
 std::shared_ptr<Type> Sema::checkDynTraitCall(
-    MethodCallExpr *Met, const std::string &ObjType,
+    MethodCallExpr *Met, const std::shared_ptr<Type> &objectType,
     CallArgumentRollbackGuard &methodCallRollback,
     const std::shared_ptr<Type> &stage0PreMutationReceiverType,
     const std::optional<ExplicitCedePreparedFacts> &stage0PreMutationReceiverFacts,
     const std::optional<Stage0CallSnapshot> &stage0PreMutationCallSnapshot) {
-  // Check for Dynamic Trait Object
-  if (ObjType.size() >= 4 && ObjType.substr(0, 3) == "dyn") {
-    std::string traitName = "";
-    if (ObjType.rfind("dyn @", 0) == 0)
-      traitName = ObjType.substr(5);
-    else if (ObjType.rfind("dyn@", 0) == 0)
-      traitName = ObjType.substr(4);
-
-    TraitDecl *TD = traitName.empty()
-                        ? nullptr
-                        : findVisibleTraitDecl(traitName, Met->Loc);
+  if (auto view = std::dynamic_pointer_cast<DynTraitType>(objectType)) {
+    const auto &traitName = view->Trait.Name;
+    const auto *TD = view->Trait.Declaration;
     if (TD) {
-      if (!validateDynTraitObjectSafety(DynTraitType({traitName, Met->Loc, {}, TD, {}}), Met->Loc))
-        return toka::Type::fromString("unknown");
-      for (auto &M : TD->Methods) {
-        if (M->Name == Met->Method) {
-          const bool hasStage1CedeParameter =
-              m_EnableStage1ExplicitCallerCede &&
-              std::any_of(M->Args.begin() +
-                              std::min<size_t>(1, M->Args.size()),
-                          M->Args.end(), [&](const FunctionDecl::Arg &arg) {
-                            return arg.IsCeded &&
-                                   isStage1ConcreteMethodParameter(arg);
-                          });
-          if (hasStage1CedeParameter)
-            methodCallRollback.arm();
+      if (!validateDynTraitObjectSafety(*view, Met->Loc))
+        return std::make_shared<UnresolvedType>("unknown");
+      methodCallRollback.arm();
+      Met->DynDispatch.reset();
+      Met->DynArguments.clear();
+      for (size_t slot = 0; slot < TD->Methods.size(); ++slot) {
+        const auto &method = TD->Methods[slot];
+        if (method->Name == Met->Method) {
+          const size_t dynamicDiagnosticStart = DiagnosticEngine::records().size();
+          auto M = specializeDynMethod(*view, *method);
           if (!Met->IsCompilerInternal &&
-              !isDeclAccessible(M.get(), M->Vis, Met->Loc)) {
+              !isDeclAccessible(method.get(), method->Vis, Met->Loc)) {
             error(Met, DiagID::ERR_METHOD_PRIVATE, Met->Method,
                   "trait " + traitName, getModuleName(CurrentModule));
+            // Preserve the result for diagnostic recovery in the outer expression.
+            return M->ResolvedReturnType;
+          }
+          if (method->IsUnsafe && !m_InUnsafeContext)
+            error(Met, DiagID::ERR_UNSAFE_CALL_REQUIRES_CONTEXT, method->Name);
+          const bool write = M->Args.front().IsValueMutable;
+          auto plan = std::make_shared<DynMethodPlan>();
+          plan->View = view;
+          plan->Slot = slot;
+          plan->Declaration = method.get();
+          plan->Signature = M;
+          plan->Writable = write;
+          auto receiver = makeAccessPath(Met->Object.get());
+          plan->Receiver = canonicalizeAccessPath(receiver);
+          auto receiverOp = write ? PALOperationClass::ExclusivePayloadBorrow
+                                  : PALOperationClass::SharedPayloadBorrow;
+          if (write) {
+            if (!view->IsWritable ||
+                !hasExplicitCallArgumentWriteSigil(Met->Object.get()) ||
+                !getAccessCapability(Met->Object.get(), true).PayloadWritable ||
+                !getAccessCapability(Met->Object.get()).PayloadWritable) {
+              error(Met, DiagID::ERR_IMMUTABLE_MOD,
+                    "Method '" + Met->Method +
+                    "' requires a declared mutable payload capability and explicit '#'");
+            } else {
+              SymbolInfo *info = nullptr;
+              if (receiver.RootID && CurrentScope->findSymbolByID(receiver.RootID, info))
+                info->HasBeenMutated = true;
+            }
+            deferDynLowering(*view, Met->Loc);
+          }
+          if (plan->Receiver) {
+            auto conflict = PALCheckerState.verifyOperation(plan->Receiver, receiverOp);
+            if (conflict && !isBorrowAccessAuthorized(receiver, conflict->Path)) {
+              error(Met, DiagID::ERR_BORROW_MUT, conflict->displayPath());
+              recordPALConflict(Met, receiverOp, plan->Receiver, *conflict);
+            }
           }
           if (m_EnableSignatureDrivenCallCede) {
             const size_t expectedArgs = M->Args.empty() ? 0 : M->Args.size() - 1;
@@ -475,9 +549,7 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
             };
             std::vector<PendingDynamicCede> pendingDynamicCedes;
             std::vector<bool> plannedDynamicCede(Met->Args.size(), false);
-            std::vector<std::pair<AccessPath, size_t>> dynamicArgumentPaths;
-            const size_t dynamicDiagnosticStart =
-                DiagnosticEngine::records().size();
+            std::vector<PALOperationClass> operations;
             std::vector<bool> dynamicFormals(Met->Args.size(), false);
             std::vector<std::string> dynamicNames(Met->Args.size());
             for (size_t index = 0; index < Met->Args.size() &&
@@ -545,7 +617,10 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                   param.ResolvedType
                       ? param.ResolvedType
                       : resolveType(Sema::synthesizePhysicalTypeObject(param));
+              bool allowSuffix = m_AllowPermissionSuffix;
+              m_AllowPermissionSuffix = true;
               auto argTy = checkExpr(Met->Args[i].get(), expectedTy);
+              m_AllowPermissionSuffix = allowSuffix;
               projectOwnedStringView(Met->Args[i], argTy, expectedTy);
               const bool stage1ExplicitDynamicParameter =
                   m_EnableStage1ExplicitCallerCede &&
@@ -565,8 +640,47 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
               }
               AccessPath dynamicArgPath =
                   canonicalizeAccessPath(makeAccessPath(Met->Args[i].get()));
-              if (dynamicArgPath)
-                dynamicArgumentPaths.push_back({dynamicArgPath, i});
+              plan->Arguments.push_back(dynamicArgPath);
+              plan->Consumed.push_back(param.IsCeded);
+              auto access = param.IsCeded ? PALOperationClass::Invalidation
+                          : param.IsValueMutable ? PALOperationClass::ExclusivePayloadBorrow
+                          : param.IsRebindable ? PALOperationClass::HandleRebind
+                                               : PALOperationClass::SharedPayloadBorrow;
+              operations.push_back(access);
+              auto *actual = Met->Args[i].get();
+              if (dynamicArgPath) {
+                auto overlap = [&](const AccessPath &path, PALOperationClass prior) {
+                  if (path && PALCheckerState.pathsOverlap(path, dynamicArgPath) &&
+                      PALCheckerState.operationsConflict(prior, access))
+                    error(actual, DiagID::ERR_CALL_ARGUMENT_ALIAS_CONFLICT,
+                          dynamicArgPath.toLegacyString(), path.toLegacyString());
+                };
+                overlap(plan->Receiver, receiverOp);
+                for (size_t prior = 0; prior < i; ++prior)
+                  overlap(plan->Arguments[prior], operations[prior]);
+                auto conflict = PALCheckerState.verifyOperation(dynamicArgPath, access);
+                if (conflict && !isBorrowAccessAuthorized(makeAccessPath(actual),
+                                                           conflict->Path)) {
+                  error(actual, DiagID::ERR_CALL_ARGUMENT_ALIAS_CONFLICT,
+                        dynamicArgPath.toLegacyString(), conflict->displayPath());
+                  recordPALConflict(actual, access, dynamicArgPath, *conflict);
+                }
+              }
+              if (!param.IsCeded) {
+                if (dynamic_cast<CedeExpr *>(actual))
+                  error(actual, DiagID::ERR_SEMA_CEDE_ARGUMENT_TO_BORROWED_PARAMETER,
+                        getPathString(actual), param.Name);
+                const auto declared = getAccessCapability(actual, true);
+                const auto effective = getAccessCapability(actual);
+                const auto intent = getAccessIntent(actual);
+                if ((param.IsValueMutable && (!declared.PayloadWritable ||
+                        !effective.PayloadWritable || !intent.PayloadWrite)) ||
+                    (param.IsRebindable && (!declared.HandleRebindable ||
+                        !effective.HandleRebindable || !intent.HandleRebind)))
+                  error(actual, DiagID::ERR_IMMUTABLE_MOD, param.Name);
+                validateCallArgumentMutSigil(actual, param.IsValueMutable,
+                                             param.Name, param.Loc, Met->Loc, i);
+              }
               auto *callerCede =
                   dynamic_cast<CedeExpr *>(Met->Args[i].get());
               const bool namedStage1Source =
@@ -624,27 +738,14 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                   isUnnarrowedBareNullableRawExpr(Met->Args[i].get())) {
                 error(Met->Args[i].get(), DiagID::ERR_MORPHOLOGY_MISMATCH,
                       expectedTy->IsNullable ? "?" : "*", "value");
-              } else if (!methodArgumentCompatible(expectedTy, argTy))
+              } else if (!methodArgumentCompatible(expectedTy, argTy) ||
+                         !planDynArgument(Met->DynArguments, i, actual, argTy,
+                                          expectedTy, param.IsValueMutable))
                 error(Met->Args[i].get(),
                       DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED,
                       std::to_string(i + 1),
                       M->Args[i + 1].Type == "usize" ? "usize" : expectedTy->toString(),
                       argTy->toString());
-            }
-            for (size_t left = 0; left < dynamicArgumentPaths.size(); ++left) {
-              for (size_t right = left + 1;
-                   right < dynamicArgumentPaths.size(); ++right) {
-                const auto &[leftPath, leftIndex] = dynamicArgumentPaths[left];
-                const auto &[rightPath, rightIndex] =
-                    dynamicArgumentPaths[right];
-                if (!PALCheckerState.pathsOverlap(leftPath, rightPath) ||
-                    (!plannedDynamicCede[leftIndex] &&
-                     !plannedDynamicCede[rightIndex]))
-                  continue;
-                error(Met->Args[rightIndex].get(),
-                      DiagID::ERR_CALL_ARGUMENT_ALIAS_CONFLICT,
-                      rightPath.toLegacyString(), leftPath.toLegacyString());
-              }
             }
             if (!pendingDynamicCedes.empty()) {
               const auto &records = DiagnosticEngine::records();
@@ -742,9 +843,37 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
             }
           }
           markExplicitCedeStage0RouteValidationComplete(Met);
-          return toka::Type::fromString(M->ReturnType);
+          const auto &records = DiagnosticEngine::records();
+          if (std::any_of(records.begin() + dynamicDiagnosticStart, records.end(),
+                          [](const auto &d) { return d.Level == DiagLevel::Error; }))
+            return std::make_shared<UnresolvedType>("unknown");
+          auto result = M->ResolvedReturnType;
+          if ((result->isReference() || hasBorrowedValueFields(result)) &&
+              M->LifeDependencies.empty() && M->MemberDependencies.empty()) {
+            error(Met, DiagID::ERR_GENERIC_SEMA,
+                  "borrowed dyn method result requires a declared dependency");
+            return std::make_shared<UnresolvedType>("unknown");
+          }
+          for (const auto &dep : M->LifeDependencies) {
+            for (size_t i = 0; i < M->Args.size(); ++i) {
+              if (M->Args[i].Name != dep || M->Args[i].IsCeded)
+                continue;
+              Expr *source = i ? Met->Args[i - 1].get() : Met->Object.get();
+              if (getDependencyPathString(source).empty()) {
+                error(Met, DiagID::ERR_BORROW_LIFETIME, M->Name, dep);
+                return std::make_shared<UnresolvedType>("unknown");
+              }
+            }
+          }
+          Met->DynDispatch = plan;
+          Met->ResolvedFn = M.get();
+          Met->ResolvedType = result;
+          applyMethodDependencies(Met, M.get(), result);
+          return result;
         }
       }
+      error(Met, DiagID::ERR_NO_SUCH_MEMBER, view->toString(), Met->Method);
+      return std::make_shared<UnresolvedType>("unknown");
     }
   }
 

@@ -1247,8 +1247,32 @@ public:
 class ExternDecl;
 class ShapeDecl;
 
+class ImplDecl;
+
+// Call-site facts. A forwarded view has no statically selected implementation.
+struct DynArgumentPlan {
+  std::shared_ptr<const DynTraitType> Target;
+  std::shared_ptr<const Type> Source;
+  const ImplDecl *Implementation = nullptr;
+  AccessPath Path;
+  bool Forwarded = false;
+  bool Writable = false;
+};
+
+struct DynMethodPlan {
+  std::shared_ptr<const DynTraitType> View;
+  const FunctionDecl *Declaration = nullptr;
+  std::shared_ptr<FunctionDecl> Signature;
+  size_t Slot = 0;
+  AccessPath Receiver;
+  bool Writable = false;
+  std::vector<AccessPath> Arguments;
+  std::vector<bool> Consumed;
+};
+
 class CallExpr : public Expr {
 public:
+  std::map<size_t, DynArgumentPlan> DynArguments;
   std::shared_ptr<const ThreadHandoffSourcePlan> ThreadHandoffSource;
   std::shared_ptr<const PublicThreadPlan> PublicThreadSource;
   NativeSyncFactoryPtr NativeSyncFactorySource;
@@ -1322,6 +1346,8 @@ public:
 
 class MethodCallExpr : public Expr {
 public:
+  std::map<size_t, DynArgumentPlan> DynArguments;
+  std::shared_ptr<const DynMethodPlan> DynDispatch;
   bool NativeSyncAccessRequired = false;
   NativeSyncOwnerWitnessPtr NativeSyncAccess;
   NativeSyncGuardOriginPtr NativeSyncWaitGuard;

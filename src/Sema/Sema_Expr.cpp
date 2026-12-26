@@ -5786,7 +5786,7 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
         resolvedObjType ? resolvedObjType->toString() : "unknown";
 
     if (auto result = checkDynTraitCall(
-            Met, ObjType, methodCallRollback, stage0PreMutationReceiverType,
+            Met, resolvedObjType, methodCallRollback, stage0PreMutationReceiverType,
             stage0PreMutationReceiverFacts, stage0PreMutationCallSnapshot))
       return result;
 
@@ -5933,7 +5933,7 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                           return arg.IsCeded &&
                                  isStage1ConcreteMethodParameter(arg);
                         });
-        if (hasStage1CedeParameter)
+        if (hasStage1CedeParameter || m_HasBoundDyn)
           methodCallRollback.arm();
 
         // [Effect] Concurrency Check for Method Call
@@ -6569,7 +6569,10 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                         isUnnarrowedBareNullableRawExpr(Met->Args[i].get())) {
                         error(Met->Args[i].get(), DiagID::ERR_MORPHOLOGY_MISMATCH,
                               expectedParamTy->IsNullable ? "?" : "*", "value");
-                    } else if (!methodArgumentCompatible(expectedParamTy, argTy)) {
+                    } else if (!methodArgumentCompatible(expectedParamTy, argTy) ||
+                               !planDynArgument(Met->DynArguments, i, Met->Args[i].get(),
+                                                argTy, expectedParamTy,
+                                                FD->Args[i + 1].IsValueMutable)) {
                         error(Met->Args[i].get(), DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED, std::to_string(i + 1),
                               FD->Args[i + 1].Type == "usize" ? "usize" : expectedParamTy->toString(),
                               argTy->toString());
@@ -6581,13 +6584,38 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                     }
                 }
             }
+            if (!Met->DynArguments.empty()) {
+              auto receiver = canonicalizeAccessPath(makeAccessPath(Met->Object.get()));
+              for (const auto &[path, index] : methodArgumentPaths) {
+                if (index >= expectedArgs)
+                  continue;
+                const auto &formal = FD->Args[index + 1];
+                auto op = formal.IsCeded ? PALOperationClass::Invalidation
+                          : formal.IsValueMutable ? PALOperationClass::ExclusivePayloadBorrow
+                                                  : PALOperationClass::SharedPayloadBorrow;
+                if (receiver && PALCheckerState.pathsOverlap(receiver, path) &&
+                    (requiresMutableBorrow || PALCheckerState.operationRequiresExclusive(op)))
+                  error(Met->Args[index].get(), DiagID::ERR_CALL_ARGUMENT_ALIAS_CONFLICT,
+                        path.toLegacyString(), receiver.toLegacyString());
+                if (Met->DynArguments.count(index)) {
+                  if (auto conflict = PALCheckerState.verifyOperation(path, op))
+                    error(Met->Args[index].get(), DiagID::ERR_CALL_ARGUMENT_ALIAS_CONFLICT,
+                          path.toLegacyString(), conflict->displayPath());
+                }
+              }
+            }
             for (size_t left = 0; left < methodArgumentPaths.size(); ++left) {
               for (size_t right = left + 1; right < methodArgumentPaths.size();
                    ++right) {
                 const auto &[leftPath, leftIndex] = methodArgumentPaths[left];
                 const auto &[rightPath, rightIndex] = methodArgumentPaths[right];
+                const bool dynConflict = !Met->DynArguments.empty() &&
+                    leftIndex < expectedArgs && rightIndex < expectedArgs &&
+                    (methodFormals[leftIndex] || methodFormals[rightIndex] ||
+                     FD->Args[leftIndex + 1].IsValueMutable ||
+                     FD->Args[rightIndex + 1].IsValueMutable);
                 if (!PALCheckerState.pathsOverlap(leftPath, rightPath) ||
-                    (!plannedMethodCede[leftIndex] &&
+                    (!plannedMethodCede[leftIndex] && !dynConflict &&
                      !plannedMethodCede[rightIndex]))
                   continue;
                 error(Met->Args[rightIndex].get(),
