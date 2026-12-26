@@ -155,6 +155,9 @@ if(BUILD_TESTING)
     add_executable(toka_permission_syntax tests/PermissionSyntax.cpp)
     target_link_libraries(toka_permission_syntax PRIVATE toka_frontend)
     add_test(NAME toka_permission_syntax COMMAND toka_permission_syntax)
+    add_executable(toka_dyn_trait_type tests/DynTraitType.cpp)
+    target_link_libraries(toka_dyn_trait_type PRIVATE toka_frontend)
+    add_test(NAME toka_dyn_trait_type COMMAND toka_dyn_trait_type)
     add_executable(toka_typesyntax_canonicalization
         tests/TypeSyntaxCanonicalization.cpp)
     add_executable(toka_canonical_declaration_witness

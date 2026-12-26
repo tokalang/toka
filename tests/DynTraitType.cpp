@@ -1,0 +1,173 @@
+#include "toka/Parser.h"
+#include "toka/Sema.h"
+#include "toka/SourceManager.h"
+#include <iostream>
+
+bool g_JsonDiagnostics = false;
+
+#define CHECK(condition)                                                       \
+  do {                                                                         \
+    if (!(condition)) {                                                        \
+      std::cerr << __LINE__ << ": " #condition "\n";                           \
+      return 1;                                                                \
+    }                                                                          \
+  } while (false)
+
+int main() {
+  using namespace toka;
+  SourceManager sources;
+  DiagnosticEngine::init(sources);
+  DiagnosticEngine::reset();
+  DiagnosticEngine::setPrintingEnabled(false);
+  auto parse = [&](const std::string &file, const std::string &crate,
+                   const std::string &path, const std::string &text) {
+    auto tokens = Lexer(text.c_str(), sources.addFile(file, text)).tokenize();
+    auto module = Parser(tokens, file).parseModule();
+    module->SourcePath = module->ResolvedPath = file;
+    module->ShadowCoordinateKnown = true;
+    module->ShadowCrateId = crate;
+    module->ShadowLogicalModulePath = path;
+    return module;
+  };
+
+  const std::string provider = R"(
+pub type Mark = u8
+pub shape Token(pub value: u8)
+pub trait @Codec {
+    type Input
+    type Output
+    pub fn convert(self, value: Input) -> Output
+}
+)";
+  auto a = parse("a.tk", "alpha", "model", provider);
+  auto b = parse("b.tk", "beta", "model", provider);
+  auto c = parse("c.tk", "alpha", "other", provider);
+  auto consumer = parse("use.tk", "client", "use", R"(
+import a::{@Codec as First, @Codec as Again, Mark as MarkA, Token as TokenA}
+import b::{@Codec as Second, Mark as MarkB, Token as TokenB}
+import c::{@Codec as Third}
+alias Byte = u8
+alias Octet = Byte
+type Id = u8
+alias A = dyn @First<Output = [Octet;4], Input = u8>
+alias B = dyn @Again<Input = Byte, Output = [u8;4]>
+alias C = dyn @Second<Input = u8, Output = [u8;4]>
+alias D = dyn @Third<Input = u8, Output = [u8;4]>
+alias E = dyn @First<Input = Id, Output = [u8;4]>
+alias F<T> = dyn @First<Output = [T;4], Input = T>
+alias G = dyn @First<Input = MarkA, Output = [u8;4]>
+alias H = dyn @First<Input = MarkB, Output = [u8;4]>
+alias I = dyn @First<Input = [TokenA;2], Output = [u8;4]>
+alias J = dyn @First<Input = [TokenB;2], Output = [u8;4]>
+)");
+  CHECK(!DiagnosticEngine::hasErrors());
+  for (auto &import : consumer->Imports)
+    if (!import->IsImplicit)
+      import->ResolvedPath = import->PhysicalPath + ".tk";
+
+  // Resolve types without granting permission to execute a bound call.
+  Sema sema;
+  for (auto *module : {a.get(), b.get(), c.get(), consumer.get()})
+    sema.declareGlobals(*module);
+  CHECK(!DiagnosticEngine::hasErrors());
+  CHECK(consumer->DynTraitApplications.size() == 10);
+  auto schema = [&](size_t index) {
+    auto syntax = consumer->DynTraitApplications.at(index);
+    return std::dynamic_pointer_cast<DynTraitType>(
+        sema.resolveType(Type::fromSyntax(syntax)));
+  };
+  auto first = schema(0);
+  auto again = schema(1);
+  CHECK(first && again && first->Trait.Declaration == a->Traits[0].get());
+  CHECK(first->Trait.Bindings[0].Name == "Input");
+  CHECK(first->Trait.Bindings[1].Name == "Output");
+  CHECK(first->Trait.Bindings[1].NameBegin ==
+        consumer->DynTraitApplications[0]->Trait->Bindings[0].NameBegin);
+  CHECK(first->equals(*again));
+  CHECK(first->canonicalIdentity() == again->canonicalIdentity());
+  CHECK(first->getMangledName() == again->getMangledName());
+  CHECK(first->equals(*Type::fromSyntax(first->toSyntax())));
+  CHECK(first->valueOwnership() == ValueOwnership::BorrowedView);
+  for (auto other : {schema(2), schema(3), schema(4)}) {
+    CHECK(other && other->Trait.Declaration);
+    CHECK(!first->equals(*other));
+    CHECK(!first->isCompatibleWith(*other));
+    CHECK(first->getMangledName() != other->getMangledName());
+  }
+
+  auto writable = std::dynamic_pointer_cast<DynTraitType>(
+      first->withAttributes(true, false));
+  CHECK(writable && writable->schemaIdentity() == first->schemaIdentity());
+  CHECK(!writable->equals(*first));
+  auto mark = std::dynamic_pointer_cast<ShapeType>(schema(6)->Trait.Bindings[0].Value);
+  CHECK(mark && mark->NominalAlias == a->TypeAliases[0].get());
+  CHECK(!schema(6)->equals(*schema(7)));
+  CHECK(!schema(8)->equals(*schema(9)));
+  for (auto index : {6, 7, 8, 9}) {
+    auto type = schema(index);
+    CHECK(type && type->Trait.Declaration);
+    CHECK(type->equals(*Type::fromSyntax(type->toSyntax())));
+  }
+  CHECK(first->toString() == "dyn @First<Input=u8,Output=[u8;4]>");
+  CHECK(Type::fromSyntax(Parser::parseCanonicalType(first->toString()))->toString()
+        == first->toString());
+
+  auto generic = schema(5);
+  CHECK(generic && generic->Trait.Declaration);
+  auto specialize = [&](const std::string &type) {
+    return generic->substitute({{"T", Type::fromSyntax(Parser::parseCanonicalType(type))}});
+  };
+  CHECK(first->equals(*specialize("u8")));
+  CHECK(!first->equals(*specialize("u16")));
+  for (const auto &[left, right] : std::vector<std::pair<std::string, std::string>>{
+           {"*Node", "?Node"}, {"*?Node", "**Node"}, {"&Node", "&Node#"},
+           {"Pair<u8,u16>", "Pair<u16,u8>"}, {"fn(u8)->u8", "fn(u8)->u16"}}) {
+    auto l = specialize(left);
+    auto r = specialize(right);
+    CHECK(!l->equals(*r));
+    CHECK(l->equals(*Type::fromSyntax(l->toSyntax())));
+    CHECK(l->canonicalIdentity() != r->canonicalIdentity());
+  }
+  CHECK(Type::fromSyntax(Parser::parseCanonicalType("dyn fn(i32)->i32"))->isDynFn());
+  CHECK(!DiagnosticEngine::hasErrors());
+  // Formation is still closed, even in an unused alias. Check the actual
+  // frontend so a syntax round trip never counts as language admission.
+  const std::string read = R"(
+trait @Read {
+    type Item
+    pub fn read(self) -> Item
+}
+alias View = dyn @Read<)";
+  int number = 0;
+  for (const auto &[input, expected] : std::vector<std::pair<std::string, std::string>>{
+           {"Item = i32", "not yet supported"}, {"&i32#", "named associated"},
+           {"Item = _", "explicit associated"}, {"Missing = u8", "unknown associated"},
+           {"Item = u8, Item = u8", "duplicate binding"},
+           {"Item = [Absent;4]", "Type 'Absent' is undefined"}}) {
+    DiagnosticEngine::reset();
+    auto module = parse("negative" + std::to_string(++number) + ".tk",
+                        "client", "negative", read + input + ">\n");
+    CHECK(!DiagnosticEngine::hasErrors());
+    module->Imports.clear(); // No implicit prelude in this in-memory fixture.
+    Sema checker;
+    checker.declareGlobals(*module);
+    CHECK(!checker.checkModule(*module));
+    bool found = false;
+    for (const auto &record : DiagnosticEngine::records()) {
+      if (record.Level != DiagLevel::Error)
+        continue;
+      CHECK(record.Code == "E0617" ||
+            (record.Code == "E0463" && record.Message == "Type 'Absent' is undefined"));
+      if (record.Message.find(expected) != std::string::npos) {
+        CHECK(record.Line == 6);
+        if (record.Code == "E0463")
+          CHECK(record.Length == 6);
+        if (expected == "duplicate binding")
+          CHECK(!record.Related.empty() && record.Related[0].Column < record.Column);
+        found = true;
+      }
+    }
+    CHECK(found);
+  }
+  return 0;
+}
