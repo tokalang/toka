@@ -88,7 +88,7 @@ bool Sema::validateDynTraitObjectSafety(const DynTraitType &view,
   for (const auto &method : trait->Methods) {
     const std::string label = "method '" + method->Name + "' ";
     if (method->Effect != EffectKind::None)
-      return fail(label + "is asynchronous");
+      return fail("async trait methods are not object-safe; dynamic dispatch is not supported");
     if (!method->GenericParams.empty())
       return fail(label + "is generic");
     if (method->Args.empty() || method->Args.front().Name != "self")
@@ -213,7 +213,8 @@ bool Sema::checkDynTraitApplications(Module &M) {
           valid = false;
         } else {
           DynTraitType view({ref.Name, ref.NameLoc, {}, trait, {}});
-          if (!validateDynTraitObjectSafety(view, ref.NameLoc))
+          const auto loc = use.DiagnosticLoc.isValid() ? use.DiagnosticLoc : ref.NameLoc;
+          if (!validateDynTraitObjectSafety(view, loc))
             valid = false;
         }
       }
@@ -272,13 +273,14 @@ bool Sema::checkDynTraitApplications(Module &M) {
   auto isBound = [](const TypeSyntax &node) {
     return node.Trait && !node.Trait->Bindings.empty();
   };
-  for (const auto &[use, parameters] : M.WrittenTypeUses) {
+  for (const auto &written : M.WrittenTypeUses) {
+    const auto &use = written.Syntax;
     if (!anyTypeNode(use, [&](const TypeSyntax &node) {
           return isBound(node) || (node.NodeKind == TypeSyntax::Kind::Named &&
                                    TypeAliasMap.count(node.Text));
         }))
       continue;
-    auto expanded = bindGenericSourceTypeSyntax(use, parameters, &M);
+    auto expanded = bindGenericSourceTypeSyntax(use, written.TypeParameters, &M);
     if (!expanded || !anyTypeNode(expanded, isBound))
       continue;
     if (isBound(*expanded) && allowed.count(use->Begin)) {

@@ -429,7 +429,8 @@ std::unique_ptr<Expr> Parser::parseExpr(int minPrec, bool allowTrailingClosure) 
     if (check(TokenType::Colon) || check(TokenType::KwAs) ||
         (peek().Kind == TokenType::Identifier && peek().Text == "as")) {
       Token introducer = advance(); // consume ':' or 'as'
-      TypeSyntaxPtr typeSyntax = parseTypeSyntax(true, false, true);
+      TypeSyntaxPtr typeSyntax = parseTypeSyntax(
+          true, false, true, false, false, TypeSyntaxPosition::NonReturn, introducer.Loc);
       std::string typeName = canonicalType(typeSyntax);
       const CastKind kind = introducer.Kind == TokenType::Colon
                                 ? CastKind::Ascription

@@ -946,7 +946,8 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
                                       bool stopAtExpression,
                                       bool allowNever,
                                       bool allowAbiVoid,
-                                      TypeSyntaxPosition position) {
+                                      TypeSyntaxPosition position,
+                                      SourceLocation diagnosticLoc) {
   std::vector<Token> tokens;
   std::vector<TokenType> delimiters;
   auto isOpeningDelimiter = [](TokenType type) {
@@ -1141,7 +1142,8 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
             checkPostfixNullablePayload(arg.Type);
         }
       };
-  m_WrittenTypeUses.push_back({syntax, {m_TypeParameters.begin(), m_TypeParameters.end()}});
+  m_WrittenTypeUses.push_back(
+      {syntax, {m_TypeParameters.begin(), m_TypeParameters.end()}, diagnosticLoc});
   checkPostfixNullablePayload(syntax);
   if (syntax && syntax->NodeKind == TypeSyntax::Kind::Invalid) {
     for (size_t index = 1; index < tokens.size(); ++index) {
@@ -1194,12 +1196,15 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
   return syntax;
 }
 
-TypeSyntaxPtr Parser::parseRequiredTypeSyntax(bool allowDirectVoid, TypeSyntaxPosition position) {
+TypeSyntaxPtr Parser::parseRequiredTypeSyntax(bool allowDirectVoid,
+                                              TypeSyntaxPosition position,
+                                              SourceLocation diagnosticLoc) {
   if (!isTypeStart()) {
     error(peek(), DiagID::ERR_PARSER_EXPECTED_TYPE_ANNOTATION);
     return TypeSyntax::invalid("", peek().Loc, peek().Loc);
   }
-  return parseTypeSyntax(true, false, false, false, allowDirectVoid, position);
+  return parseTypeSyntax(true, false, false, false, allowDirectVoid, position,
+                         diagnosticLoc);
 }
 
 TypeArgumentSyntax Parser::parseTypeArgumentSyntax() {

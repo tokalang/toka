@@ -3070,6 +3070,9 @@ public:
   struct WrittenTypeUse {
     TypeSyntaxPtr Syntax;
     std::set<std::string> TypeParameters;
+    // Keep diagnostics on the owning declaration or cast introducer. The
+    // trait identifier's own range remains authoritative for name lookup.
+    SourceLocation DiagnosticLoc;
   };
   std::vector<WrittenTypeUse> WrittenTypeUses;
   std::string SourcePath;

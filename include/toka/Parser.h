@@ -110,7 +110,8 @@ private:
   std::vector<GenericParam> parseGenericParams();
   bool looksLikeNamedReturn() const;
   ReturnContractSyntax parseReturnContract(bool allowDependencies,
-                                           bool allowNever = false);
+                                           bool allowNever = false,
+                                           SourceLocation owner = {});
   void parseReturnContractEffects(ReturnContractSyntax &contract);
   OutcomeContractSyntax parseOutcomeContract();
   std::vector<DependencyPathSyntax>
@@ -166,9 +167,11 @@ private:
                                 bool stopAtExpression = false,
                                 bool allowNever = false,
                                 bool allowAbiVoid = false,
-                                TypeSyntaxPosition position = TypeSyntaxPosition::NonReturn);
+                                TypeSyntaxPosition position = TypeSyntaxPosition::NonReturn,
+                                SourceLocation diagnosticLoc = {});
   TypeSyntaxPtr parseRequiredTypeSyntax(bool allowDirectVoid = false,
-                                       TypeSyntaxPosition position = TypeSyntaxPosition::NonReturn);
+                                       TypeSyntaxPosition position = TypeSyntaxPosition::NonReturn,
+                                       SourceLocation diagnosticLoc = {});
   TypeArgumentSyntax parseTypeArgumentSyntax();
   static std::string canonicalType(const TypeSyntaxPtr &syntax,
                                    const std::string &fallback = "");
