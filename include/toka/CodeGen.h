@@ -421,6 +421,12 @@ private:
 
   llvm::Value *genStmt(const Stmt *stmt);
   llvm::Value *genStmtImpl(const Stmt *stmt);
+  bool usesStructReturn(const FunctionDecl *func,
+                        const std::shared_ptr<Type> &result);
+  llvm::FunctionType *lowerFunctionType(const FunctionDecl *func,
+                                        const std::string &funcName,
+                                        const std::shared_ptr<Type> &retTypeObj,
+                                        bool isSRet);
   llvm::Function *genFunction(const FunctionDecl *func,
                               const std::string &overrideName = "",
                               bool declOnly = false);

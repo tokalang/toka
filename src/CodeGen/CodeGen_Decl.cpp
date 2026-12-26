@@ -140,6 +140,111 @@ static bool isOwnedUniqueReceiverRvalue(const Expr *expr) {
          dynamic_cast<const AllocExpr *>(expr);
 }
 
+static bool usesVoidResultABI(const FunctionDecl *func) {
+  const auto kind = func->ReturnContract.ResultKind;
+  return kind == ReturnResultKind::Unit || kind == ReturnResultKind::AbiVoid ||
+         kind == ReturnResultKind::Never;
+}
+
+bool CodeGen::usesStructReturn(const FunctionDecl *func,
+                               const std::shared_ptr<Type> &result) {
+  return !usesVoidResultABI(func) && shouldReturnSRet(result) &&
+         func->Effect != EffectKind::Async;
+}
+
+llvm::FunctionType *CodeGen::lowerFunctionType(
+    const FunctionDecl *func, const std::string &funcName,
+    const std::shared_ptr<Type> &retTypeObj, bool isSRet) {
+  std::vector<llvm::Type *> argTypes;
+  for (const auto &arg : func->Args) {
+    std::shared_ptr<Type> typeObj;
+    if (arg.ResolvedType) {
+      typeObj = arg.ResolvedType;
+    } else {
+      // CodeGen normally receives Sema-populated types.  Retain a direct
+      // TypeSyntax fallback for synthetic declarations that bypass Sema;
+      // do not reparse source spelling here.
+      typeObj = lowerTypeSyntax(arg.TypeSyntax, arg.Type);
+    }
+
+    // Determine LLVM Type
+    llvm::Type *t = getLLVMType(typeObj);
+    if (!t) {
+      error(func, DiagID::ERR_CODEGEN_UNRESOLVED_ARGUMENT_TYPE_FOR_IN_FUNCTI, arg.Name, funcName);
+      return nullptr;
+    }
+
+    // [Restored Logic] Implicit Capture (ABI)
+    // Structs, Arrays, and Mutable bindings are passed by pointer (Implicit
+    // Reference) unless they are already explicit pointers/references.
+    // SharedPtr and UniquePtr are already pointers (or struct wrappers acting
+    // as pointers), so checks below mostly separate them.
+
+    bool isAggregate = t->isStructTy() || t->isArrayTy();
+    // Note: SharedPtr is a struct {T*, i32*}, but we handle Shared explicitly
+    // in AST logic usually. However, old logic checked `!arg.IsReference`.
+    // New logic: `typeObj` already wraps Reference/Pointer if AST had them.
+    // So if `typeObj` is ALREADY a Pointer/Reference/Unique/Shared, `t` is a
+    // pointer (or {ptr,ptr}). We only want to capture if it is a DIRECT value
+    // (Primitive, Shape, Array, enum payload) that needs to be passed by ptr.
+
+    bool isDirectValue = !typeObj->isPointer() && !typeObj->isReference();
+    // isPointer() covers Raw, Unique, Shared, Reference in Type.h?
+    // Checking Type.h: isPointer() covers Raw, Unique, Shared, Reference.
+
+    // [Fix] Enable Capture for Unique Pointers
+    bool needsCapture =
+        (isDirectValue && (isAggregate || arg.IsValueMutable)) ||
+        arg.IsRebindable || (arg.IsUnique && !arg.IsCeded) || arg.IsShared;
+
+    // An init formal is an explicit out-place ABI: it aliases caller-owned
+    // storage even for scalars, and never transfers cleanup ownership.
+    if (arg.IsInit)
+      needsCapture = true;
+
+    // [NEW] Lifetime Union: Force capture if param is a dependency
+    for (const auto &dep : func->LifeDependencies) {
+      if (dep == arg.Name && isDirectValue) {
+        needsCapture = true;
+        break;
+      }
+    }
+
+    // [ABI Fix] Shared Pointers must be passed by Single Pointer (Reference
+    // to Handle) to avoid ABI dissecting the struct {ptr, ptr} across
+    // registers.
+    if (typeObj->isSharedPtr() || arg.IsShared) {
+      needsCapture = true;
+    }
+
+    if (needsCapture) {
+      t = llvm::PointerType::getUnqual(m_Context);
+    }
+
+    if (t)
+      argTypes.push_back(t);
+  }
+
+  llvm::Type *retType = usesVoidResultABI(func)
+                             ? llvm::Type::getVoidTy(m_Context)
+                             : getLLVMType(retTypeObj);
+  if (!retType) {
+    error(func, DiagID::ERR_CODEGEN_UNRESOLVED_RETURN_TYPE_FOR_FUNCTION, funcName);
+    return nullptr;
+  }
+
+  if (func->Effect == EffectKind::Async) {
+    retType = llvm::PointerType::getUnqual(m_Context);
+  }
+
+  llvm::Type *actualRetTy = isSRet ? llvm::Type::getVoidTy(m_Context) : retType;
+  if (isSRet) {
+    argTypes.insert(argTypes.begin(), llvm::PointerType::getUnqual(m_Context));
+  }
+
+  return llvm::FunctionType::get(actualRetTy, argTypes, false);
+}
+
 llvm::Function *CodeGen::genFunction(const FunctionDecl *func,
                                      const std::string &overrideName,
                                      bool declOnly) {
@@ -238,102 +343,11 @@ llvm::Function *CodeGen::genFunction(const FunctionDecl *func,
     retTypeObj = lowerTypeSyntax(func->ReturnTypeSyntax, func->ReturnType);
   }
   const ReturnResultKind resultKind = func->ReturnContract.ResultKind;
-  const bool usesVoidResultABI =
-      resultKind == ReturnResultKind::Unit ||
-      resultKind == ReturnResultKind::AbiVoid ||
-      resultKind == ReturnResultKind::Never;
-  bool isSRet = !usesVoidResultABI && shouldReturnSRet(retTypeObj) &&
-                func->Effect != EffectKind::Async;
-
+  bool isSRet = usesStructReturn(func, retTypeObj);
   if (!f) {
-    std::vector<llvm::Type *> argTypes;
-    for (const auto &arg : func->Args) {
-      std::shared_ptr<Type> typeObj;
-      if (arg.ResolvedType) {
-        typeObj = arg.ResolvedType;
-      } else {
-        // CodeGen normally receives Sema-populated types.  Retain a direct
-        // TypeSyntax fallback for synthetic declarations that bypass Sema;
-        // do not reparse source spelling here.
-        typeObj = lowerTypeSyntax(arg.TypeSyntax, arg.Type);
-      }
-
-      // Determine LLVM Type
-      llvm::Type *t = getLLVMType(typeObj);
-      if (!t) {
-        error(func, DiagID::ERR_CODEGEN_UNRESOLVED_ARGUMENT_TYPE_FOR_IN_FUNCTI, arg.Name, funcName);
-        return nullptr;
-      }
-
-      // [Restored Logic] Implicit Capture (ABI)
-      // Structs, Arrays, and Mutable bindings are passed by pointer (Implicit
-      // Reference) unless they are already explicit pointers/references.
-      // SharedPtr and UniquePtr are already pointers (or struct wrappers acting
-      // as pointers), so checks below mostly separate them.
-
-      bool isAggregate = t->isStructTy() || t->isArrayTy();
-      // Note: SharedPtr is a struct {T*, i32*}, but we handle Shared explicitly
-      // in AST logic usually. However, old logic checked `!arg.IsReference`.
-      // New logic: `typeObj` already wraps Reference/Pointer if AST had them.
-      // So if `typeObj` is ALREADY a Pointer/Reference/Unique/Shared, `t` is a
-      // pointer (or {ptr,ptr}). We only want to capture if it is a DIRECT value
-      // (Primitive, Shape, Array, enum payload) that needs to be passed by ptr.
-
-      bool isDirectValue = !typeObj->isPointer() && !typeObj->isReference();
-      // isPointer() covers Raw, Unique, Shared, Reference in Type.h?
-      // Checking Type.h: isPointer() covers Raw, Unique, Shared, Reference.
-
-      // [Fix] Enable Capture for Unique Pointers
-      bool needsCapture =
-          (isDirectValue && (isAggregate || arg.IsValueMutable)) ||
-          arg.IsRebindable || (arg.IsUnique && !arg.IsCeded) || arg.IsShared;
-
-      // An init formal is an explicit out-place ABI: it aliases caller-owned
-      // storage even for scalars, and never transfers cleanup ownership.
-      if (arg.IsInit)
-        needsCapture = true;
-
-      // [NEW] Lifetime Union: Force capture if param is a dependency
-      for (const auto &dep : func->LifeDependencies) {
-        if (dep == arg.Name && isDirectValue) {
-          needsCapture = true;
-          break;
-        }
-      }
-
-      // [ABI Fix] Shared Pointers must be passed by Single Pointer (Reference
-      // to Handle) to avoid ABI dissecting the struct {ptr, ptr} across
-      // registers.
-      if (typeObj->isSharedPtr() || arg.IsShared) {
-        needsCapture = true;
-      }
-
-      if (needsCapture) {
-        t = llvm::PointerType::getUnqual(m_Context);
-      }
-
-      if (t)
-        argTypes.push_back(t);
-    }
-
-    llvm::Type *retType = usesVoidResultABI
-                               ? llvm::Type::getVoidTy(m_Context)
-                               : getLLVMType(retTypeObj);
-    if (!retType) {
-      error(func, DiagID::ERR_CODEGEN_UNRESOLVED_RETURN_TYPE_FOR_FUNCTION, funcName);
+    auto *ft = lowerFunctionType(func, funcName, retTypeObj, isSRet);
+    if (!ft)
       return nullptr;
-    }
-
-    if (func->Effect == EffectKind::Async) {
-      retType = llvm::PointerType::getUnqual(m_Context);
-    }
-
-    llvm::Type *actualRetTy = isSRet ? llvm::Type::getVoidTy(m_Context) : retType;
-    if (isSRet) {
-      argTypes.insert(argTypes.begin(), llvm::PointerType::getUnqual(m_Context));
-    }
-
-    llvm::FunctionType *ft = llvm::FunctionType::get(actualRetTy, argTypes, false);
     f = llvm::Function::Create(ft, llvm::Function::ExternalLinkage, funcName,
                                m_Module.get());
     if (isSRet) {
