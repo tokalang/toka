@@ -1537,6 +1537,11 @@ private:
                     ImplDecl *impl);
   const ImplDecl *matchDynImpl(const DynTraitType &target,
                               const std::shared_ptr<Type> &source);
+  bool validateSpecializedDynFormal(const TypeSyntaxPtr &syntax);
+  TypeSyntaxPtr dynImplBinding(const ImplDecl &impl, const std::string &name);
+  TypeSyntaxPtr normalizeDynBinding(TypeSyntaxPtr syntax,
+                                    const std::set<std::string> &parameters,
+                                    bool diagnose);
   bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
                        Expr *arg, const std::shared_ptr<Type> &source,
                        const std::shared_ptr<Type> &target, bool writable,

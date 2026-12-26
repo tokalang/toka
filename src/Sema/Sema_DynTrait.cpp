@@ -280,13 +280,17 @@ bool Sema::checkDynTraitApplications(Module &M) {
                                    TypeAliasMap.count(node.Text));
         }))
       continue;
-    auto expanded = bindGenericSourceTypeSyntax(use, written.TypeParameters, &M);
+    auto expanded = bindGenericSourceTypeSyntax(use, written.TypeParameters, &M, true);
     if (!expanded || !anyTypeNode(expanded, isBound))
       continue;
     if (isBound(*expanded) && allowed.count(use->Begin)) {
       // The outer view is admitted, but expanding an item alias or an
       // enclosing generic alias can reveal a second, nested view.
       for (const auto &item : expanded->Trait->Bindings) {
+        // An alias application may have supplied a concrete subject.
+        if (!use->Trait && valid &&
+            !normalizeDynBinding(item.Value, written.TypeParameters, true))
+          valid = false;
         if (anyTypeNode(item.Value, isBound)) {
           DiagnosticEngine::report(use->Begin, DiagID::ERR_GENERIC_SEMA,
                                    "a bound dyn view cannot be an associated item");
@@ -320,6 +324,112 @@ void Sema::indexDynImpl(const TraitDecl *trait, const std::shared_ptr<Type> &own
     m_DynImpls[{trait->DefinitionId, dynOwnerKey(owner)}] = impl;
 }
 
+// Diagnose a missing projection before checking the specialized body. An
+// unresolved formal would otherwise appear to have no methods at all.
+bool Sema::validateSpecializedDynFormal(const TypeSyntaxPtr &syntax) {
+  if (!m_HasBoundDyn || !syntax)
+    return true;
+  auto head = syntax->NodeKind == TypeSyntax::Kind::GenericApplication
+                  ? syntax->Subject : syntax;
+  if (!syntax->Trait && (!head || !TypeAliasMap.count(head->Text)))
+    return true;
+  auto formal = bindGenericSourceTypeSyntax(syntax, {}, CurrentModule, true);
+  if (formal && formal->Trait)
+    for (const auto &item : formal->Trait->Bindings)
+      if (!normalizeDynBinding(item.Value, {}, true))
+        return false;
+  return true;
+}
+
+TypeSyntaxPtr Sema::dynImplBinding(const ImplDecl &impl, const std::string &name) {
+  auto item = std::find_if(impl.AssociatedTypes.begin(), impl.AssociatedTypes.end(),
+      [&](const auto &assoc) { return assoc.Name == name; });
+  if (item == impl.AssociatedTypes.end() || item->IsPer)
+    return nullptr;
+  auto syntax = item->ResolvedType ? item->ResolvedType->toSyntax(item->Loc, item->Loc)
+                                   : item->TypeSyntax;
+  auto *scope = getLexicalModule(item->Loc);
+  return bindGenericSourceTypeSyntax(syntax, {}, scope ? scope->SourceModule : nullptr, true);
+}
+
+TypeSyntaxPtr Sema::normalizeDynBinding(TypeSyntaxPtr syntax,
+                                       const std::set<std::string> &parameters,
+                                       bool diagnose) {
+  using Kind = TypeSyntax::Kind;
+  // During declaration collection the impl index is incomplete. Keep the
+  // lexical declarations intact for later specialization and checking.
+  if (!CurrentModule || !CurrentScope || !anyTypeNode(syntax, [](const TypeSyntax &node) {
+        return node.NodeKind == Kind::AssociatedProjection;
+      }))
+    return syntax;
+
+  std::set<std::pair<const ImplDecl *, std::string>> active;
+  auto reduce = [&](auto &&self, const TypeSyntaxPtr &input) -> TypeSyntaxPtr {
+    auto node = std::make_shared<TypeSyntax>(*input);
+    auto visit = [&](TypeSyntaxPtr &child) {
+      if (!child)
+        return true;
+      child = self(self, child);
+      return bool(child);
+    };
+    if (!visit(node->Subject) || !visit(node->Result))
+      return nullptr;
+    for (auto &arg : node->Arguments)
+      if (!visit(arg.Type))
+        return nullptr;
+    for (auto &element : node->Elements)
+      if (!visit(element))
+        return nullptr;
+    for (auto &field : node->Fields)
+      if (!visit(field.Type))
+        return nullptr;
+    if (node->NodeKind != Kind::AssociatedProjection)
+      return node;
+
+    const auto *trait = node->ProjectionDeclaration;
+    if (!trait) {
+      if (diagnose)
+        DiagnosticEngine::report(node->Begin, DiagID::ERR_UNDEFINED_TYPE, node->Text);
+      return nullptr;
+    }
+    auto unbound = [&]() -> TypeSyntaxPtr {
+      if (diagnose)
+        DiagnosticEngine::report(node->Begin, DiagID::ERR_ASSOC_TYPE_PROJECTION_NOT_FOUND,
+                                 node->toCanonicalString());
+      return nullptr;
+    };
+    if (node->Arguments.size() != trait->GenericParams.size() ||
+        std::none_of(trait->AssociatedTypes.begin(), trait->AssociatedTypes.end(),
+                     [&](const auto &item) { return item.Name == node->MemberName; }))
+      return unbound();
+    // A dependent subject can only be looked up after substitution.
+    if (anyTypeNode(node, [&](const TypeSyntax &part) {
+          return part.NodeKind == Kind::Named && !part.NominalDeclaration &&
+                 !part.NominalAlias && parameters.count(part.Text);
+        }))
+      return node;
+    if (!node->Arguments.empty()) {
+      // Static projections keep their ordinary trait-argument semantics.
+      auto value = resolveAssociatedTypeProjection(node, false);
+      return value ? value->toSyntax(node->Begin, node->End) : unbound();
+    }
+    auto owner = resolveType(Type::fromSyntax(node->Subject), false);
+    if (!owner || owner->isUnknown())
+      return unbound();
+    auto found = m_DynImpls.find({trait->DefinitionId, dynOwnerKey(owner)});
+    if (found == m_DynImpls.end())
+      return unbound();
+    auto key = std::make_pair(found->second, node->MemberName);
+    if (!active.insert(key).second)
+      return unbound();
+    auto value = dynImplBinding(*found->second, node->MemberName);
+    auto result = value ? self(self, value) : unbound();
+    active.erase(key);
+    return result;
+  };
+  return reduce(reduce, syntax);
+}
+
 const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
                                     const std::shared_ptr<Type> &source) {
   const auto &ref = target.Trait;
@@ -345,16 +455,7 @@ const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
   }
   const auto *impl = found->second;
   for (const auto &binding : ref.Bindings) {
-    auto item = std::find_if(impl->AssociatedTypes.begin(), impl->AssociatedTypes.end(),
-        [&](const auto &assoc) { return assoc.Name == binding.Name; });
-    if (item == impl->AssociatedTypes.end() || item->IsPer)
-      return nullptr;
-    auto syntax = item->TypeSyntax;
-    if (item->ResolvedType)
-      syntax = item->ResolvedType->toSyntax(item->Loc, item->Loc);
-    auto *scope = getLexicalModule(item->Loc);
-    auto exact = bindGenericSourceTypeSyntax(syntax, {},
-        scope ? scope->SourceModule : nullptr, true);
+    auto exact = normalizeDynBinding(dynImplBinding(*impl, binding.Name), {}, false);
     if (!exact || Type::fromSyntax(exact)->canonicalIdentity() !=
                       binding.Value->canonicalIdentity())
       return nullptr;
@@ -478,6 +579,9 @@ std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
         true);
     if (!bound)
       return reject(binding->TypeBegin, "cyclic associated type binding");
+    bound = normalizeDynBinding(bound, ref.TypeParameters, diagnose);
+    if (!bound)
+      return nullptr;
     resolved.Bindings.back().Value = Type::fromSyntax(bound);
   }
   return result;

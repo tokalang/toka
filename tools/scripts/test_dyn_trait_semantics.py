@@ -116,6 +116,36 @@ fn f(x#: Pair) -> i32 { return use(x.a, x.b) }""", "W0408"),
         ("wrong item", "fn f(r#: A<u8>) -> i32 { return consume(r#) }", "E04571"),
     ):
         yield "generic alias " + name, READ + MUT + SHARED + "alias A<T> = dyn @Read<Item=T>\n" + body + MAIN, code
+    projected = "dyn @Read<Item=Reader@Read::Item>"
+    for name, body, code in (
+        ("concrete", "fn use(r: P) -> i32 { return r.size() }\n"
+                     "fn f(r: Reader) -> i32 { return use(r) }", ""),
+        ("forward", "fn f(r: P) -> i32 { return inspect(r) }", ""),
+        ("reverse", "fn use(r: P) -> i32 { return r.size() }\n"
+                    "fn f(r: View) -> i32 { return use(r) }", ""),
+        ("different", "fn use(r: P) -> i32 { return r.size() }\n"
+                      "fn f(r: dyn @Read<Item=u8>) -> i32 { return use(r) }", "E04571"),
+        ("nested", "fn use(r: dyn @Read<Item=[i32;2]>) -> i32 { return r.size() }\n"
+                   "fn f(r: dyn @Read<Item=[Reader@Read::Item;2]>) -> i32 { return use(r) }", ""),
+        ("unknown member", "fn f(_r: dyn @Read<Item=Reader@Read::Absent>) {}", "E0615"),
+        ("unknown trait", "fn f(_r: dyn @Read<Item=Reader@NoSuch::Item>) {}", "E0463"),
+        ("missing impl", "shape Other()\nfn f(_r: dyn @Read<Item=Other@Read::Item>) {}", "E0615"),
+        ("deferred", "fn get<T>(r: dyn @Read<Item=T@Read::Item>) -> i32 { return r.size() }\n"
+                     "fn f(r: Reader) -> i32 { return get<Reader>(r) }", ""),
+        ("unbound specialization", "shape Other()\n"
+             "fn get<T>(r: dyn @Read<Item=T@Read::Item>) -> i32 { return r.size() }\n"
+             "fn f(r: View) -> i32 { return get<Other>(r) }", "E0615"),
+        ("different binders", "alias A<T> = dyn @Read<Item=T@Read::Item>\n"
+             "fn get<U>(r: A<U>) -> i32 { return r.size() }\n"
+             "fn f(r: View) -> i32 { return get<Reader>(r) }", ""),
+        ("generic subject", "trait @Source { type Value }\nshape Holder<T>(n: T)\n"
+             "impl<T> Holder<T>@Source { type Value = T }\n"
+             "fn get<T>(r: dyn @Read<Item=Holder<T>@Source::Value>) -> i32 { return inspect(r) }\n"
+             "fn f(r: View) -> i32 { return get<i32>(r) }", ""),
+        ("unbound alias", "shape Other()\nalias A<T> = dyn @Read<Item=T@Read::Item>\n"
+                          "fn f(_r: A<Other>) {}", "E0615"),
+    ):
+        yield "projection " + name, READ + SHARED + "alias P = " + projected + "\n" + body + MAIN, code
     for actual, code in (("i32", ""), ("u8", "E04571")):
         yield "specialize " + actual, READ + """
 fn get<T>(r: dyn @Read<Item=T>) -> i32 { return r.size() }
@@ -366,6 +396,17 @@ fn main() -> i32 {
     return use(x) - 7
 }
 """, code)
+            check(cwd, mode + "-projection", """import provider::{Box, @Reader as Local}
+fn use(x: dyn @Local<Item=Box@Local::Item>) -> i32 { return x.read() }
+fn main() -> i32 {
+    auto x = Box(n = 7)
+    return use(x) - 7
+}
+""", "")
+            check(cwd, mode + "-wrong-owner", """import provider::{Box as Imported, @Reader as Local}
+shape Box(n: i32)
+fn use(_x: dyn @Local<Item=Box@Local::Item>) {}
+""" + MAIN, "E0615")
     if args.output_receipt:
         args.output_receipt.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     print(f"dyn trait semantics: {len(results)} checks passed")

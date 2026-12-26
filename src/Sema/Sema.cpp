@@ -8910,6 +8910,12 @@ Sema::GenericFunctionInstantiationResult Sema::instantiateGenericFunction(
       Arg.Permission.MorphicExempt = true;
     }
     applyTypeSyntaxSubst(Arg.TypeSyntax, Arg.Type);
+    if (!validateSpecializedDynFormal(Arg.TypeSyntax)) {
+      HasError = true;
+      exitScope();
+      RecursionDepth--;
+      return {nullptr, GenericSpecializationValidationState::Invalid};
+    }
   }
   if (Instance->ReturnContract.BindingBorrowsSoul &&
       !Instance->ReturnContract.BindingBorrowsWholeGenericValue &&
