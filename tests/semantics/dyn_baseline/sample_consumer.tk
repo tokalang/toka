@@ -1,0 +1,13 @@
+import provider::{Sample, @Measure}
+
+fn measured(item: dyn @Measure) -> i32 {
+    return item.measure()
+}
+
+fn main() -> i32 {
+    auto sample = Sample<u8>(value = 7:u8, n = 15)
+    if measured(sample) != 15 {
+        return 1
+    }
+    return 0
+}

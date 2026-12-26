@@ -1,0 +1,21 @@
+trait @Readable {
+    type Item
+    pub fn read(self) -> Item
+}
+
+shape Reader(value: i32)
+
+impl Reader@Readable {
+    type Item = i32
+    pub fn read(self) -> Item {
+        return self.value
+    }
+}
+
+fn forward(cede r: Reader) -> dyn @Readable<Item = i32> {
+    return cede r
+}
+
+fn main() -> i32 {
+    return 0
+}

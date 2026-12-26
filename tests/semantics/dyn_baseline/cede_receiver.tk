@@ -1,0 +1,11 @@
+trait @Finish {
+    pub fn finish(cede self) -> i32
+}
+
+fn hold(_r: dyn @Finish) -> i32 {
+    return 0
+}
+
+fn main() -> i32 {
+    return 0
+}
