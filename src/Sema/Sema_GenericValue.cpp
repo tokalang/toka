@@ -23,13 +23,16 @@ bool Sema::isWholeGenericField(const ShapeDecl *shape, const ShapeMember &field)
 
 TypeSyntaxPtr Sema::bindGenericSourceTypeSyntax(
     TypeSyntaxPtr syntax, const std::set<std::string> &parameters,
-    const Module *sourceModule) {
+    const Module *sourceModule, bool bindNominalAliases) {
   std::set<const TypeAliasDecl *> activeAliases;
   auto expand = [&](auto &&self, const TypeSyntaxPtr &input,
                     const Module *module, const std::set<std::string> &binders) -> TypeSyntaxPtr {
     if (!input) return nullptr;
-    if (input->NominalDeclaration) return input;
+    if (input->NominalDeclaration || input->NominalAlias) return input;
     auto result = std::make_shared<TypeSyntax>(*input);
+    if (bindNominalAliases && input->NodeKind == TypeSyntax::Kind::AssociatedProjection &&
+        !input->ProjectionDeclaration)
+      result->ProjectionDeclaration = findVisibleTraitDecl(input->Text, input->Begin);
     for (auto &argument : result->Arguments)
       if (argument.ArgumentKind == TypeArgumentSyntax::Kind::Type)
         argument.Type = self(self, argument.Type, module, binders);
@@ -61,6 +64,10 @@ TypeSyntaxPtr Sema::bindGenericSourceTypeSyntax(
             nominal = dynamic_cast<ShapeDecl *>(static_cast<ASTNode *>(symbol->second.ASTPtr));
             break;
           }
+          if (bindNominalAliases && lookupScope->TypeAliases.count(lookupName)) {
+            alias = lookupScope->TypeAliases.at(lookupName).Declaration;
+            break;
+          }
           auto *import = symbol->second.ImportingDecl;
           auto *owner = static_cast<ModuleScope *>(symbol->second.ReferencedModule);
           if (!import || !owner) break;
@@ -87,6 +94,9 @@ TypeSyntaxPtr Sema::bindGenericSourceTypeSyntax(
           if (candidate->Name == name) { nominal = candidate.get(); break; }
       if (nominal && result->NodeKind == TypeSyntax::Kind::Named)
         result->NominalDeclaration = nominal;
+      if (bindNominalAliases && alias && alias->IsStrong &&
+          result->NodeKind == TypeSyntax::Kind::Named)
+        result->NominalAlias = alias;
       if (alias && !alias->IsStrong && alias->TargetTypeSyntax &&
           alias->GenericParams.size() == result->Arguments.size()) {
         if (!activeAliases.insert(alias).second) return nullptr;
@@ -111,6 +121,15 @@ TypeSyntaxPtr Sema::bindGenericSourceTypeSyntax(
         return target ? target->substitute(substitutions) : nullptr;
       }
     }
+    if (result->Trait) {
+      auto trait = std::make_shared<DynTraitSyntax>(*result->Trait);
+      for (auto &item : trait->Bindings) {
+        item.Value = self(self, item.Value, module, trait->TypeParameters);
+        if (!item.Value)
+          return nullptr;
+      }
+      result->Trait = std::move(trait);
+    }
     result->Subject = self(self, result->Subject, module, binders);
     result->Result = self(self, result->Result, module, binders);
     for (auto &element : result->Elements) element = self(self, element, module, binders);
@@ -129,6 +148,9 @@ GenericValueContractPtr Sema::makeGenericValueContract(
     if (type->NodeKind == TypeSyntax::Kind::Named && !type->NominalDeclaration &&
         parameters.count(type->Text)) return true;
     if (self(self, type->Subject) || self(self, type->Result)) return true;
+    if (type->Trait)
+      for (const auto &item : type->Trait->Bindings)
+        if (self(self, item.Value)) return true;
     for (const auto &arg : type->Arguments)
       if (arg.ArgumentKind == TypeArgumentSyntax::Kind::Type && self(self, arg.Type)) return true;
     for (const auto &element : type->Elements) if (self(self, element)) return true;

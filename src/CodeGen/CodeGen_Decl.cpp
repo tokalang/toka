@@ -4050,6 +4050,13 @@ llvm::Type *CodeGen::getLLVMType(std::shared_ptr<Type> type) {
     return llvm::ArrayType::get(elemTy, arrType->Size);
   }
 
+  if (auto *dyn = dynamic_cast<const DynTraitType *>(type.get())) {
+    if (!dyn->Trait.Bindings.empty())
+      return nullptr;
+    auto *ptr = llvm::PointerType::getUnqual(m_Context);
+    return llvm::StructType::get(m_Context, {ptr, ptr});
+  }
+
   // Handle Shapes (Structs) via Name Lookup
   if (type->typeKind == Type::Shape) {
     auto shapeType = std::static_pointer_cast<ShapeType>(type);

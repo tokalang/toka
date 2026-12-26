@@ -3571,10 +3571,14 @@ ExplicitCedePlan Sema::completeExplicitCedeStage0CallPlan(
       formal && !formal->isUnknown() ? formal->toString() : std::string{};
   facts.Destination = destination;
   facts.EligibilityContext = context;
+  const auto *dynReturn = destination == TransferDestination::Return
+                              ? dynamic_cast<const DynTraitType *>(formal.get())
+                              : nullptr;
   const bool exactReadOnlyCompatibility =
       readOnlyTypes && actual && formal && !actual->isUnknown() &&
       !formal->isUnknown() &&
       (formal->equals(*actual) ||
+       (dynReturn && hasOrdinaryDynImpl(*dynReturn, actual)) ||
        canonicalReadOnlyScalar(formal) == canonicalReadOnlyScalar(actual) ||
        readOnlyAnonymousRecordCompatible(formal, actual) ||
        (stage0Morphology(formal) == stage0Morphology(actual) &&

@@ -15,6 +15,7 @@
 #include "toka/TypeSyntax.h"
 #include "toka/Type.h"
 #include "toka/AST.h"
+#include "toka/Parser.h"
 #include <iostream>
 #include <map>
 #include <string>
@@ -82,10 +83,58 @@ bool expectRemoved(const std::string &name, const TypeSyntaxPtr &syntax) {
   return false;
 }
 
+TypeSyntaxPtr parseAlias(const std::string &source) {
+  toka::DiagnosticEngine::reset();
+  auto tokens = toka::Lexer(source.c_str(), loc(1)).tokenize();
+  auto module = toka::Parser(tokens, "types.tk").parseModule();
+  if (toka::DiagnosticEngine::hasErrors() || module->TypeAliases.size() != 1)
+    return nullptr;
+  return module->TypeAliases[0]->TargetTypeSyntax;
+}
+
+bool checkDynSyntax() {
+  const std::string source =
+      "alias X = Pair<dyn @ReaderA<Output = fn(T,u8)->[T;4], "
+      "Input = Box<Pair<T,u8>>>,u32>";
+  auto tree = parseAlias(source);
+  if (!tree || tree->Arguments.size() != 2)
+    return false;
+  auto dyn = tree->Arguments[0].Type;
+  if (!dyn || !dyn->Trait || dyn->Trait->Name != "ReaderA" ||
+      dyn->Trait->NameLoc != loc(source.find("ReaderA") + 1) ||
+      dyn->Trait->Bindings.size() != 2)
+    return false;
+  const auto &output = dyn->Trait->Bindings[0];
+  const auto &input = dyn->Trait->Bindings[1];
+  auto range = [&](SourceLocation begin, SourceLocation end) {
+    return source.substr(begin.getRawEncoding() - 1,
+                         end.getRawEncoding() - begin.getRawEncoding());
+  };
+  if (range(output.NameBegin, output.NameEnd) != "Output" ||
+      range(output.TypeBegin, output.TypeEnd) != "fn(T,u8)->[T;4]" ||
+      range(input.NameBegin, input.NameEnd) != "Input" ||
+      range(input.TypeBegin, input.TypeEnd) != "Box<Pair<T,u8>>" ||
+      output.Value->NodeKind != TypeSyntax::Kind::Function ||
+      output.Value->Result->NodeKind != TypeSyntax::Kind::Array ||
+      input.Value->NodeKind != TypeSyntax::Kind::GenericApplication)
+    return false;
+  const auto replaced = tree->substitute({{"ReaderA", named("Other")},
+                                          {"Input", named("Other")},
+                                          {"T", named("i32")}});
+  const std::string expected =
+      "Pair<dyn @ReaderA<Output=fn(i32,u8)->[i32;4],Input=Box<Pair<i32,u8>>>,u32>";
+  auto replay = parseAlias("alias X = " + replaced->toCanonicalString());
+  return expectCanonical("dyn structural substitution", replaced, expected) &&
+         replay && expectCanonical("dyn parse round trip", replay, expected) &&
+         expectSemanticRoundTrip("dyn nested reification", replay);
+}
+
 } // namespace
 
 int main() {
-  bool passed = true;
+  bool passed = checkDynSyntax();
+  if (!passed)
+    std::cerr << "dyn syntax, ranges or round trip failed\n";
   const auto i32 = named("i32", 10, 12);
   const auto self = named("Self", 13, 16);
   const auto voidType = named("void", 17, 20);
@@ -131,9 +180,12 @@ int main() {
                                           false, false, loc(84), loc(87)),
       loc(84), loc(87));
   const auto legacyPrefixArray = named("*[0]u8", 88, 94);
-  const auto dynTrait = TypeSyntax::dynTrait("Readable<i32>", loc(84), loc(97));
+  // Positional recovery is printable, independently of Sema admission.
+  const auto dynTrait = TypeSyntax::dynTrait(
+      {"Readable", loc(89), {{"", {}, {}, i32, loc(98), loc(101)}}},
+      loc(84), loc(101));
   const auto projection = TypeSyntax::projection(
-      generic, "Readable<i32>", "Item", loc(98), loc(118));
+      generic, "Readable", "Item", loc(98), loc(118), {TypeArgumentSyntax::type(i32)});
   const auto writableProjection = TypeSyntax::morphology(
       "#", projection, loc(98), loc(119), true);
   passed &= expectCanonical("function", function,
@@ -141,6 +193,9 @@ int main() {
   passed &= expectCanonical("dyn trait", dynTrait, "dyn @Readable<i32>");
   passed &= expectCanonical("associated projection", projection,
                             "Buffer<i32,N_>@Readable<i32>::Item");
+  passed &= expectCanonical("projection substitution",
+                            projection->substitute({{"i32", named("u64")}}),
+                            "Buffer<u64,N_>@Readable<u64>::Item");
   passed &= expectCanonical("morphic associated projection", writableProjection,
                             "Buffer<i32,N_>@Readable<i32>::Item#");
 

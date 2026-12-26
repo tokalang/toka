@@ -16,18 +16,40 @@
 #include "toka/SourceLocation.h"
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace toka {
 class ShapeDecl;
+class TraitDecl;
+class TypeAliasDecl;
 
 /// Source-level type syntax.  The parser only publishes shared_ptr<const>
 /// instances, so a syntax tree can be copied between AST declarations without
 /// making a second mutable representation of the spelling.
 struct TypeSyntax;
 using TypeSyntaxPtr = std::shared_ptr<const TypeSyntax>;
+
+// A positional entry is retained for diagnostics only. Ranges are half-open
+// byte offsets and refer to the original use, even after substitution.
+template <typename T> struct DynTraitReference {
+  struct Binding {
+    std::string Name;
+    SourceLocation NameBegin, NameEnd;
+    T Value;
+    SourceLocation TypeBegin, TypeEnd;
+  };
+  std::string Name;
+  SourceLocation NameLoc;
+  std::vector<Binding> Bindings;
+  const TraitDecl *Declaration = nullptr; // Semantic reification only.
+  // Lexical context for delayed RHS lookup. Not part of spelling or identity.
+  std::set<std::string> TypeParameters;
+};
+
+using DynTraitSyntax = DynTraitReference<TypeSyntaxPtr>;
 
 struct TypeArgumentSyntax {
   enum class Kind { Type, Constant };
@@ -81,12 +103,15 @@ struct TypeSyntax final {
   SourceLocation End;
 
   // Named: name. Morphology: prefix. Function: "fn" or "dyn fn".
-  // DynTrait: trait spelling. AssociatedProjection: trait spelling.
+  // AssociatedProjection: trait identifier, with arguments in Arguments.
   // Invalid: recovered source spelling.
   std::string Text;
   // Sema-owned lexical nominal binding. It prevents a concrete alias target
   // from being captured by a same-spelled generic binder. Not serialized.
   ShapeDecl *NominalDeclaration = nullptr;
+  const TypeAliasDecl *NominalAlias = nullptr;
+  // Projection owner resolved at the use site. Never serialized.
+  const TraitDecl *ProjectionDeclaration = nullptr;
   // AssociatedProjection's final associated type name.
   std::string MemberName;
   // A namespace/variant path following a generic application (for example
@@ -97,6 +122,7 @@ struct TypeSyntax final {
   // argument.  This distinction lets substitution update `N_` without
   // confusing it with `T` in `[T; N_]`.
   TypeArgumentSyntax ExtentArgument;
+  std::shared_ptr<const DynTraitSyntax> Trait;
   TypeSyntaxPtr Subject;
   std::vector<TypeArgumentSyntax> Arguments;
   std::vector<TypeSyntaxPtr> Elements;
@@ -199,11 +225,11 @@ struct TypeSyntax final {
     return result;
   }
 
-  static TypeSyntaxPtr dynTrait(std::string trait, SourceLocation begin,
+  static TypeSyntaxPtr dynTrait(DynTraitSyntax trait, SourceLocation begin,
                                 SourceLocation end) {
     auto result = std::make_shared<TypeSyntax>();
     result->NodeKind = Kind::DynTrait;
-    result->Text = std::move(trait);
+    result->Trait = std::make_shared<const DynTraitSyntax>(std::move(trait));
     result->Begin = begin;
     result->End = end;
     return result;
@@ -211,11 +237,13 @@ struct TypeSyntax final {
 
   static TypeSyntaxPtr projection(TypeSyntaxPtr subject, std::string trait,
                                   std::string member, SourceLocation begin,
-                                  SourceLocation end) {
+                                  SourceLocation end,
+                                  std::vector<TypeArgumentSyntax> arguments = {}) {
     auto result = std::make_shared<TypeSyntax>();
     result->NodeKind = Kind::AssociatedProjection;
     result->Subject = std::move(subject);
     result->Text = std::move(trait);
+    result->Arguments = std::move(arguments);
     result->MemberName = std::move(member);
     result->Begin = begin;
     result->End = end;
@@ -246,23 +274,43 @@ struct TypeSyntax final {
     return result;
   }
 
+  std::string canonicalArguments() const {
+    std::string result = "<";
+    for (size_t i = 0; i < Arguments.size(); ++i) {
+      if (i)
+        result += ",";
+      result += Arguments[i].toCanonicalString();
+    }
+    return result + ">";
+  }
+
+  std::string projectionTraitSpelling() const {
+    return Arguments.empty() ? Text : Text + canonicalArguments();
+  }
+
   std::string toCanonicalString() const {
     switch (NodeKind) {
     case Kind::Invalid:
     case Kind::Named:
       return Text;
-    case Kind::DynTrait:
-      return "dyn @" + Text;
-    case Kind::GenericApplication: {
-      std::string result = Subject ? Subject->toCanonicalString() : "";
+    case Kind::DynTrait: {
+      std::string result = "dyn @" + Trait->Name;
+      if (Trait->Bindings.empty())
+        return result;
       result += "<";
-      for (size_t i = 0; i < Arguments.size(); ++i) {
-        if (i != 0)
+      for (size_t i = 0; i < Trait->Bindings.size(); ++i) {
+        const auto &binding = Trait->Bindings[i];
+        if (i)
           result += ",";
-        result += Arguments[i].toCanonicalString();
+        if (!binding.Name.empty())
+          result += binding.Name + "=";
+        result += binding.Value->toCanonicalString();
       }
-      return result + ">" + PathSuffix;
+      return result + ">";
     }
+    case Kind::GenericApplication:
+      return (Subject ? Subject->toCanonicalString() : "") +
+             canonicalArguments() + PathSuffix;
     case Kind::Array:
       return "[" + (Subject ? Subject->toCanonicalString() : "") + ";" +
              ExtentArgument.toCanonicalString() + "]";
@@ -305,8 +353,8 @@ struct TypeSyntax final {
       return result;
     }
     case Kind::AssociatedProjection:
-      return (Subject ? Subject->toCanonicalString() : "") + "@" + Text +
-             "::" + MemberName;
+      return (Subject ? Subject->toCanonicalString() : "") + "@" +
+             projectionTraitSpelling() + "::" + MemberName;
     case Kind::Morphology:
       if (IsPostfix)
         return (Subject ? Subject->toCanonicalString() : "") + Text;
@@ -323,12 +371,18 @@ struct TypeSyntax final {
       const std::map<std::string, TypeSyntaxPtr> &replacements) const {
     if (NodeKind == Kind::Named) {
       auto it = replacements.find(Text);
-      if (!NominalDeclaration && it != replacements.end())
+      if (!NominalDeclaration && !NominalAlias && it != replacements.end())
         return it->second;
       return std::make_shared<TypeSyntax>(*this);
     }
 
     auto result = std::make_shared<TypeSyntax>(*this);
+    if (Trait) {
+      auto trait = std::make_shared<DynTraitSyntax>(*Trait);
+      for (auto &binding : trait->Bindings)
+        binding.Value = binding.Value->substitute(replacements);
+      result->Trait = std::move(trait);
+    }
     if (Subject)
       result->Subject = Subject->substitute(replacements);
     if (Result)
