@@ -1,0 +1,47 @@
+trait @Read {
+    type Item
+    pub fn get(self) -> Item
+    pub fn add(self#, n: Item) -> Item
+    pub fn tag(self) -> i32 { return 7 }
+}
+shape A(x#: i32)
+shape B(x#: i32)
+impl A@Read {
+    type Item = i32
+    pub fn add(self#, n: Item) -> Item {
+        self.x = self.x + n
+        return self.x
+    }
+    pub fn get(self) -> Item { return self.x }
+}
+impl B@Read {
+    type Item = i32
+    pub fn tag(self) -> i32 { return 9 }
+    pub fn get(self) -> Item { return self.x }
+    pub fn add(self#, n: Item) -> Item {
+        self.x = self.x + n + 1
+        return self.x
+    }
+}
+alias V<T> = dyn @Read<Item=T>
+fn see(v: V<i32>) -> i32 { return v.get() + v.tag() }
+fn bump(v#: V<i32>) -> i32 { return v#.add(3) }
+shape Client()
+impl Client {
+    pub fn relay(self, v#: V<i32>) -> i32 { return see(v) + bump(v#) }
+}
+fn run(v#: V<i32>) -> i32 {
+    auto h = Client()
+    return h.relay(v#)
+}
+fn main() -> i32 {
+    auto a# = A(x=10)
+    auto b# = B(x=20)
+    auto h = Client()
+    if a.tag() != 7 { return 1 }
+    if run(a#) != 30 { return 2 }
+    if a.x != 13 { return 3 }
+    if h.relay(b#) != 53 { return 4 }
+    if b.x != 24 { return 5 }
+    return see(a) - 20
+}

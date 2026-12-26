@@ -1,0 +1,22 @@
+shape Wide(a:i64,b:i64,c:i64,d:i64)
+trait @Echo {
+    type Item
+    pub fn echo(self, v: Item) -> Item
+}
+shape Host()
+impl Host@Echo {
+    type Item = Wide
+    pub fn echo(self, v: Item) -> Item { return v }
+}
+fn invoke(h: dyn @Echo<Item=Wide>, v:Wide) -> Wide { return h.echo(v) }
+fn main() -> i32 {
+    auto h = Host()
+    auto x = Wide(a=11:i64,b=22:i64,c=33:i64,d=44:i64)
+    auto y = invoke(h,x)
+    auto z = h.echo(x)
+    if y.a != 11:i64 { return 1 }
+    if y.b != 22:i64 { return 2 }
+    if y.c != 33:i64 { return 3 }
+    if y.d != 44:i64 { return 4 }
+    return (y.c - z.c) as i32
+}

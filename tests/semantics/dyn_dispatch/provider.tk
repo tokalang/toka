@@ -1,0 +1,10 @@
+pub trait @Read {
+    type Item
+    pub fn get(self) -> Item
+    pub fn twice(self) -> Item { return self.get() }
+}
+pub shape Box<T>(pub x: T)
+impl<T> Box<T>@Read {
+    type Item = T
+    pub fn get(self) -> Item {return self.x}
+}
