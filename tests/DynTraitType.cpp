@@ -43,7 +43,7 @@ pub trait @Codec {
   auto b = parse("b.tk", "beta", "model", provider);
   auto c = parse("c.tk", "alpha", "other", provider);
   auto consumer = parse("use.tk", "client", "use", R"(
-import a::{@Codec as First, @Codec as Again, Mark as MarkA, Token as TokenA}
+import a::{@Codec as First, @Codec as Again, Mark as MarkA, Token as TokenA, Token as AlsoToken}
 import b::{@Codec as Second, Mark as MarkB, Token as TokenB}
 import c::{@Codec as Third}
 alias T = u16
@@ -63,6 +63,15 @@ alias I = dyn @First<Input = [TokenA;2], Output = [u8;4]>
 alias J = dyn @First<Input = [TokenB;2], Output = [u8;4]>
 alias K<T> = dyn @First<Input = T, Output = [Outer;4]>
 alias L = dyn @First<Input = T, Output = [T;4]>
+alias R<T> = dyn @First<Input = (part: T, ok: bool), Output = [T;4]>
+alias S = dyn @First<Input = (part: u8, ok: bool), Output = [u8;4]>
+alias Tuple<T> = dyn @First<Input = (T,bool), Output = [T;4]>
+alias Concrete = dyn @First<Input = (u8,bool), Output = [u8;4]>
+alias Left = dyn @First<Input = (part: TokenA, ok: bool), Output = (TokenA,u8)>
+alias Same = dyn @First<Input = (part: AlsoToken, ok: bool), Output = (AlsoToken,u8)>
+alias Right = dyn @First<Input = (part: TokenB, ok: bool), Output = (TokenB,u8)>
+alias Nested<T> = dyn @First<Input = (part: [T;2], ok: bool), Output = (T,u8)>
+alias Actual = dyn @First<Input = (part: [AlsoToken;2], ok: bool), Output = (AlsoToken,u8)>
 )");
   CHECK(!DiagnosticEngine::hasErrors());
   for (auto &import : consumer->Imports)
@@ -74,7 +83,7 @@ alias L = dyn @First<Input = T, Output = [T;4]>
   for (auto *module : {a.get(), b.get(), c.get(), consumer.get()})
     sema.declareGlobals(*module);
   CHECK(!DiagnosticEngine::hasErrors());
-  CHECK(consumer->DynTraitApplications.size() == 12);
+  CHECK(consumer->DynTraitApplications.size() == 21);
   auto schema = [&](size_t index) {
     auto syntax = consumer->DynTraitApplications.at(index);
     return std::dynamic_pointer_cast<DynTraitType>(
@@ -132,6 +141,33 @@ alias L = dyn @First<Input = T, Output = [T;4]>
         "dyn @First<Input=u8,Output=[u16;4]>");
   CHECK(schema(11)->equals(*specialize("u16")));
   CHECK(!first->equals(*specialize("u16")));
+
+  // Anonymous records and tuples have structural children even when carried
+  // by a ShapeType. A printed import alias cannot stand in for its owner.
+  for (auto index : {12, 14}) {
+    auto substituted = schema(index)->substitute({{"T", byte}});
+    auto concrete = schema(index + 1);
+    CHECK(substituted->equals(*concrete));
+    CHECK(substituted->toString() == concrete->toString());
+    CHECK(substituted->canonicalIdentity() == concrete->canonicalIdentity());
+    CHECK(substituted->equals(*Type::fromSyntax(substituted->toSyntax())));
+  }
+  auto left = schema(16), same = schema(17), right = schema(18);
+  CHECK(left->equals(*same));
+  CHECK(left->schemaIdentity() == same->schemaIdentity());
+  CHECK(left->getMangledName() == same->getMangledName());
+  CHECK(!left->equals(*right));
+  for (size_t i = 0; i < 2; ++i) {
+    auto value = left->Trait.Bindings[i].Value;
+    CHECK(value->canonicalIdentity() == same->Trait.Bindings[i].Value->canonicalIdentity());
+    CHECK(value->canonicalIdentity() != right->Trait.Bindings[i].Value->canonicalIdentity());
+    CHECK(value->equals(*Type::fromSyntax(value->toSyntax())));
+  }
+  auto token = std::make_shared<ShapeType>("TokenA");
+  token->resolve(a->Shapes[0].get());
+  auto nested = schema(19)->substitute({{"T", token}});
+  CHECK(nested->equals(*schema(20)));
+  CHECK(nested->equals(*sema.resolveType(Type::fromSyntax(nested->toSyntax()))));
   for (const auto &[left, right] : std::vector<std::pair<std::string, std::string>>{
            {"*Node", "?Node"}, {"*?Node", "**Node"}, {"&Node", "&Node#"},
            {"Pair<u8,u16>", "Pair<u16,u8>"}, {"fn(u8)->u8", "fn(u8)->u16"}}) {

@@ -49,6 +49,14 @@ void appendIdentityPart(std::string &out, const char *tag,
   out += ';';
 }
 
+// Before materialization, these shapes carry their children in SourceSyntax.
+// Name is only the display cache and may still contain local import aliases.
+bool hasStructuralChildren(const ShapeType &shape) {
+  return !shape.Decl && shape.SourceSyntax &&
+         (shape.SourceSyntax->NodeKind == TypeSyntax::Kind::Tuple ||
+          shape.SourceSyntax->NodeKind == TypeSyntax::Kind::AnonymousRecord);
+}
+
 std::string shapeDeclIdentity(const ShapeDecl *decl) {
   if (!decl)
     return {};
@@ -122,7 +130,17 @@ std::string Type::canonicalIdentity() const {
   } else if (auto dyn = dynamic_cast<const DynTraitType *>(this)) {
     appendIdentityPart(result, "schema", dyn->schemaIdentity());
   } else if (auto shape = dynamic_cast<const ShapeType *>(this)) {
-    if (shape->NominalAlias)
+    if (hasStructuralChildren(*shape)) {
+      const auto &syntax = *shape->SourceSyntax;
+      appendIdentityPart(result, "aggregate",
+                         syntax.NodeKind == TypeSyntax::Kind::Tuple ? "tuple" : "record");
+      for (const auto &element : syntax.Elements)
+        appendIdentityPart(result, "element", fromSyntax(element)->canonicalIdentity());
+      for (const auto &field : syntax.Fields) {
+        appendIdentityPart(result, "field", field.Name);
+        appendIdentityPart(result, "type", fromSyntax(field.Type)->canonicalIdentity());
+      }
+    } else if (shape->NominalAlias)
       appendIdentityPart(result, "nominal-alias", shape->NominalAlias->DefinitionId);
     else
       appendIdentityPart(result, shape->Decl ? "bound" : "unbound",
@@ -880,7 +898,8 @@ bool ShapeType::equals(const Type &other) const {
   const auto *otherSh = dynamic_cast<const ShapeType *>(&other);
   if (!otherSh)
     return false;
-  if (NominalAlias || otherSh->NominalAlias)
+  if (NominalAlias || otherSh->NominalAlias ||
+      (hasStructuralChildren(*this) && hasStructuralChildren(*otherSh)))
     return canonicalIdentity() == otherSh->canonicalIdentity();
   if (static_cast<bool>(Decl) != static_cast<bool>(otherSh->Decl))
     return false;
@@ -906,7 +925,8 @@ bool ShapeType::equals(const Type &other) const {
 bool ShapeType::isCompatibleWith(const Type &target) const {
   const auto *otherSh = dynamic_cast<const ShapeType *>(&target);
   if (otherSh) {
-    if (NominalAlias || otherSh->NominalAlias)
+    if (NominalAlias || otherSh->NominalAlias ||
+        (hasStructuralChildren(*this) && hasStructuralChildren(*otherSh)))
       return equals(target);
     if (static_cast<bool>(Decl) != static_cast<bool>(otherSh->Decl))
       return false;
@@ -1143,6 +1163,14 @@ std::shared_ptr<Type> ShapeType::substitute(const std::map<std::string, std::sha
   }
   auto st = std::dynamic_pointer_cast<ShapeType>(withAttributes(IsWritable, IsNullable, IsBlocked));
   st->VariantSuffix = VariantSuffix;
+  if (hasStructuralChildren(*this)) {
+    std::map<std::string, TypeSyntaxPtr> syntaxReplacements;
+    for (const auto &[name, value] : substMap)
+      if (value)
+        syntaxReplacements.emplace(name, value->toSyntax());
+    st->SourceSyntax = SourceSyntax->substitute(syntaxReplacements);
+    st->Name = st->SourceSyntax->toCanonicalString();
+  }
   for (auto &arg : st->GenericArgs) {
     if (arg) arg = arg->substitute(substMap);
   }
