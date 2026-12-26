@@ -549,8 +549,6 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
               !isDeclAccessible(method.get(), method->Vis, Met->Loc)) {
             error(Met, DiagID::ERR_METHOD_PRIVATE, Met->Method,
                   "trait " + traitName, getModuleName(CurrentModule));
-            // Preserve the result for diagnostic recovery in the outer expression.
-            return M->ResolvedReturnType;
           }
           if (method->IsUnsafe && !m_InUnsafeContext)
             error(Met, DiagID::ERR_UNSAFE_CALL_REQUIRES_CONTEXT, method->Name);
@@ -634,12 +632,11 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
               receiverInput.Argument = Met->Object.get();
               receiverInput.ArgumentType = stage0PreMutationReceiverType;
               receiverInput.PreparedActual = stage0PreMutationReceiverFacts;
-              receiverInput.FormalType =
-                  M->Args[0].ResolvedType
-                      ? M->Args[0].ResolvedType
-                      : resolveType(Sema::synthesizePhysicalTypeObject(
-                                        M->Args[0]),
-                                    false);
+              // The audit transaction compares the declared Self formal
+              // with the actual receiver. The view is not a concrete Self.
+              receiverInput.FormalType = method->Args[0].ResolvedType
+                  ? method->Args[0].ResolvedType
+                  : resolveType(synthesizePhysicalTypeObject(method->Args[0]), false);
               receiverInput.FormalIsCeded = M->Args[0].IsCeded;
               receiverInput.FormalDeclaration =
                   buildStage0FormalDeclarationFacts(&M->Args[0]);
@@ -842,12 +839,11 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
               receiverInput.Argument = Met->Object.get();
               receiverInput.ArgumentType = stage0PreMutationReceiverType;
               receiverInput.PreparedActual = stage0PreMutationReceiverFacts;
-              receiverInput.FormalType =
-                  M->Args[0].ResolvedType
-                      ? M->Args[0].ResolvedType
-                      : resolveType(Sema::synthesizePhysicalTypeObject(
-                                        M->Args[0]),
-                                    false);
+              // The audit transaction compares the declared Self formal
+              // with the actual receiver. The view is not a concrete Self.
+              receiverInput.FormalType = method->Args[0].ResolvedType
+                  ? method->Args[0].ResolvedType
+                  : resolveType(synthesizePhysicalTypeObject(method->Args[0]), false);
               receiverInput.FormalIsCeded = M->Args[0].IsCeded;
               receiverInput.FormalDeclaration =
                   buildStage0FormalDeclarationFacts(&M->Args[0]);
@@ -916,7 +912,7 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
           const auto &records = DiagnosticEngine::records();
           if (std::any_of(records.begin() + dynamicDiagnosticStart, records.end(),
                           [](const auto &d) { return d.Level == DiagLevel::Error; }))
-            return std::make_shared<UnresolvedType>("unknown");
+            return M->ResolvedReturnType; // Recover the result, never publish a rejected plan.
           auto result = M->ResolvedReturnType;
           if ((result->isReference() || hasBorrowedValueFields(result)) &&
               M->LifeDependencies.empty() && M->MemberDependencies.empty()) {
