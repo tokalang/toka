@@ -3172,8 +3172,7 @@ bool Sema::checkModule(Module &M) {
           return;
         if (node->NodeKind == TypeSyntax::Kind::Named &&
             Type::fromSyntax(node)->isShape() && node->Text != "Self") {
-          auto *scope = getLexicalModule(node->Begin);
-          if ((!scope || !scope->GenericTypeParameterNames.count(node->Text)) &&
+          if (!syntax->Trait->TypeParameters.count(node->Text) &&
               !isTypeNameVisible(node->Text, node->Begin))
             DiagnosticEngine::report(node->Begin, static_cast<int>(node->Text.size()),
                                      DiagID::ERR_UNDEFINED_TYPE, node->Text);

@@ -121,7 +121,7 @@ TypeSyntaxPtr Sema::bindGenericSourceTypeSyntax(
     if (result->Trait) {
       auto trait = std::make_shared<DynTraitSyntax>(*result->Trait);
       for (auto &item : trait->Bindings) {
-        item.Value = self(self, item.Value, module, binders);
+        item.Value = self(self, item.Value, module, trait->TypeParameters);
         if (!item.Value)
           return nullptr;
       }

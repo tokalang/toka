@@ -1412,7 +1412,8 @@ TypeSyntaxPtr typeSyntaxFromType(const Type &type, SourceLocation begin,
         begin, end);
   } else if (auto dyn = dynamic_cast<const DynTraitType *>(&type)) {
     const auto &ref = dyn->Trait;
-    DynTraitSyntax trait{ref.Name, ref.NameLoc, {}, ref.Declaration};
+    DynTraitSyntax trait{ref.Name, ref.NameLoc, {}, ref.Declaration,
+                         ref.TypeParameters};
     for (const auto &item : ref.Bindings)
       trait.Bindings.push_back({item.Name, item.NameBegin, item.NameEnd,
                                 item.Value->toSyntax(item.TypeBegin, item.TypeEnd),
@@ -1599,7 +1600,8 @@ std::shared_ptr<Type> Type::fromSyntax(const TypeSyntaxPtr &syntax) {
 
   case TypeSyntax::Kind::DynTrait: {
     const auto &ref = *syntax->Trait;
-    DynTraitType::Reference trait{ref.Name, ref.NameLoc, {}, ref.Declaration};
+    DynTraitType::Reference trait{ref.Name, ref.NameLoc, {}, ref.Declaration,
+                                  ref.TypeParameters};
     for (const auto &item : ref.Bindings)
       trait.Bindings.push_back({item.Name, item.NameBegin, item.NameEnd,
                                 fromSyntax(item.Value), item.TypeBegin, item.TypeEnd});

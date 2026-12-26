@@ -46,6 +46,8 @@ pub trait @Codec {
 import a::{@Codec as First, @Codec as Again, Mark as MarkA, Token as TokenA}
 import b::{@Codec as Second, Mark as MarkB, Token as TokenB}
 import c::{@Codec as Third}
+alias T = u16
+alias Outer = T
 alias Byte = u8
 alias Octet = Byte
 type Id = u8
@@ -59,6 +61,8 @@ alias G = dyn @First<Input = MarkA, Output = [u8;4]>
 alias H = dyn @First<Input = MarkB, Output = [u8;4]>
 alias I = dyn @First<Input = [TokenA;2], Output = [u8;4]>
 alias J = dyn @First<Input = [TokenB;2], Output = [u8;4]>
+alias K<T> = dyn @First<Input = T, Output = [Outer;4]>
+alias L = dyn @First<Input = T, Output = [T;4]>
 )");
   CHECK(!DiagnosticEngine::hasErrors());
   for (auto &import : consumer->Imports)
@@ -70,7 +74,7 @@ alias J = dyn @First<Input = [TokenB;2], Output = [u8;4]>
   for (auto *module : {a.get(), b.get(), c.get(), consumer.get()})
     sema.declareGlobals(*module);
   CHECK(!DiagnosticEngine::hasErrors());
-  CHECK(consumer->DynTraitApplications.size() == 10);
+  CHECK(consumer->DynTraitApplications.size() == 12);
   auto schema = [&](size_t index) {
     auto syntax = consumer->DynTraitApplications.at(index);
     return std::dynamic_pointer_cast<DynTraitType>(
@@ -117,7 +121,16 @@ alias J = dyn @First<Input = [TokenB;2], Output = [u8;4]>
   auto specialize = [&](const std::string &type) {
     return generic->substitute({{"T", Type::fromSyntax(Parser::parseCanonicalType(type))}});
   };
+  CHECK(generic->toString() == "dyn @First<Input=T,Output=[T;4]>");
+  auto reified = sema.resolveType(Type::fromSyntax(generic->toSyntax()));
+  CHECK(reified->equals(*generic));
   CHECK(first->equals(*specialize("u8")));
+  const auto byte = std::make_shared<PrimitiveType>("u8");
+  CHECK(first->equals(*reified->substitute({{"T", byte}})));
+  // Outer sees the module alias T, while K's use of T is a parameter.
+  CHECK(schema(10)->substitute({{"T", byte}})->toString() ==
+        "dyn @First<Input=u8,Output=[u16;4]>");
+  CHECK(schema(11)->equals(*specialize("u16")));
   CHECK(!first->equals(*specialize("u16")));
   for (const auto &[left, right] : std::vector<std::pair<std::string, std::string>>{
            {"*Node", "?Node"}, {"*?Node", "**Node"}, {"&Node", "&Node#"},
@@ -169,5 +182,44 @@ alias View = dyn @Read<)";
     }
     CHECK(found);
   }
+  // Check the use site's scope, including dormant bodies and nested methods.
+  DiagnosticEngine::reset();
+  auto scopes = parse("scopes.tk", "client", "scopes", R"(trait @Read {
+    type Item
+    pub fn read(self) -> Item
+}
+fn unrelated<Missing>(unused: Missing) {}
+fn check(r: dyn @Read<Item = Missing>) {}
+fn dormant<Local>() { auto x = 1 as dyn @Read<Item = [Local;2]> }
+shape Host<X>(value: X)
+impl<X> Host<X> {
+    fn check<Y>(self, r: dyn @Read<Item = fn(X,Y)->[Y;2]>) {}
+    fn other(self, r: dyn @Read<Item = Y>) {}
+}
+trait @Other {
+    fn apply<Z>(self, r: dyn @Read<Item = Z>)
+}
+alias Generic<A> = dyn @Read<Item = A>
+alias Outside = dyn @Read<Item = A>
+)");
+  CHECK(!DiagnosticEngine::hasErrors());
+  scopes->Imports.clear();
+  Sema lexical;
+  lexical.declareGlobals(*scopes);
+  CHECK(!lexical.checkModule(*scopes));
+  int gated = 0;
+  std::vector<int> undefined;
+  for (const auto &record : DiagnosticEngine::records()) {
+    if (record.Level != DiagLevel::Error)
+      continue;
+    if (record.Code == "E0617")
+      ++gated;
+    else {
+      CHECK(record.Code == "E0463");
+      undefined.push_back(record.Line);
+    }
+  }
+  CHECK(gated == 7);
+  CHECK(undefined == std::vector<int>({6, 11, 17}));
   return 0;
 }

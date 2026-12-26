@@ -21,6 +21,16 @@
 
 namespace toka {
 
+namespace {
+// An impl or trait can introduce parameters around a method's own binders.
+// Restore the outer scope even on a recovered declaration error.
+struct TypeParameterScope {
+  std::vector<std::string> &Names;
+  size_t OuterSize = Names.size();
+  ~TypeParameterScope() { Names.resize(OuterSize); }
+};
+} // namespace
+
 std::string Parser::parseTraitBoundName() {
   if (!check(TokenType::Identifier)) {
     return consume(TokenType::Identifier,
@@ -70,6 +80,11 @@ std::vector<GenericParam> Parser::parseGenericParams() {
           gp.Type = canonicalType(gp.TypeSyntax);
           gp.IsConst = true;
         }
+      }
+      if (!gp.IsConst) {
+        m_TypeParameters.push_back(gp.Name);
+        if (gp.IsMorphic)
+          m_TypeParameters.push_back(gp.Name.substr(1));
       }
       genericParams.push_back(gp);
     } while (match(TokenType::Comma));
@@ -536,6 +551,7 @@ std::unique_ptr<ShapeDecl> Parser::parseShape(bool isPub) {
   Token name = consume(TokenType::Identifier, DiagID::ERR_PARSER_EXPECTED_SHAPE_NAME);
 
   // Parse Generic Parameters: Name<T, U> or Name<T, N_: usize>
+  TypeParameterScope typeScope{m_TypeParameters};
   std::vector<GenericParam> genericParams = parseGenericParams();
   parseWhereConstraints(genericParams);
 
@@ -856,6 +872,7 @@ std::unique_ptr<FunctionDecl> Parser::parseFunctionDecl(bool isPub) {
   }
 
   // Parse Generic Parameters: <T, N_: usize>
+  TypeParameterScope typeScope{m_TypeParameters};
   std::vector<GenericParam> genericParams = parseGenericParams();
 
   consume(TokenType::LParen, DiagID::ERR_EXPECTED_LPAREN);
@@ -1456,6 +1473,7 @@ std::unique_ptr<TypeAliasDecl> Parser::parseTypeAliasDecl(bool isPub) {
   Token name = consume(TokenType::Identifier, DiagID::ERR_PARSER_EXPECTED_TYPE_ALIAS_NAME);
 
   // Parse Generic Parameters: <T, U>
+  TypeParameterScope typeScope{m_TypeParameters};
   std::vector<GenericParam> genericParams = parseGenericParams();
 
   consume(TokenType::Equal, DiagID::ERR_EXPECTED_EQUAL);
@@ -1511,6 +1529,7 @@ std::unique_ptr<ImplDecl> Parser::parseImpl() {
   Token startTok = consume(TokenType::KwImpl, DiagID::ERR_PARSER_EXPECTED_IMPL);
 
   // 1. [NEW] Parse Generic Parameters <T, U>
+  TypeParameterScope typeScope{m_TypeParameters};
   std::vector<GenericParam> genericParams = parseGenericParams();
 
   // The impl subject is a TypeSyntax; its trait facet remains a separate
@@ -1676,6 +1695,7 @@ std::unique_ptr<TraitDecl> Parser::parseTrait(bool isPub) {
     }
   }
   Token name = consume(TokenType::Identifier, DiagID::ERR_PARSER_EXPECTED_TRAIT_NAME);
+  TypeParameterScope typeScope{m_TypeParameters};
   std::vector<GenericParam> genericParams = parseGenericParams();
   std::vector<std::string> selfTraitBounds;
   parseWhereConstraints(genericParams, &selfTraitBounds);

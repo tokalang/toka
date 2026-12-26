@@ -751,7 +751,8 @@ std::shared_ptr<DynTraitType> Sema::resolveDynTraitType(
     const auto *scope = getLexicalModule(binding->TypeBegin);
     auto syntax = binding->Value->toSyntax(binding->TypeBegin, binding->TypeEnd);
     auto bound = bindGenericSourceTypeSyntax(
-        syntax, {}, scope ? scope->SourceModule : CurrentModule, true);
+        syntax, ref.TypeParameters, scope ? scope->SourceModule : CurrentModule,
+        true);
     if (!bound)
       return reject(binding->TypeBegin, "cyclic associated type binding");
     resolved.Bindings.back().Value = Type::fromSyntax(bound);

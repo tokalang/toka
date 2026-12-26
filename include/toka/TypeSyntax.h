@@ -16,6 +16,7 @@
 #include "toka/SourceLocation.h"
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,6 +45,8 @@ template <typename T> struct DynTraitReference {
   SourceLocation NameLoc;
   std::vector<Binding> Bindings;
   const TraitDecl *Declaration = nullptr; // Semantic reification only.
+  // Lexical context for delayed RHS lookup. Not part of spelling or identity.
+  std::set<std::string> TypeParameters;
 };
 
 using DynTraitSyntax = DynTraitReference<TypeSyntaxPtr>;

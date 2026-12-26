@@ -447,8 +447,9 @@ bool usesVoidOutsideRawPointee(const TypeSyntaxPtr &syntax,
 class TypeSyntaxBuilder {
 public:
   explicit TypeSyntaxBuilder(const std::vector<Token> &tokens,
-                             std::vector<TypeSyntaxPtr> *applications = nullptr)
-      : Tokens(tokens), Applications(applications) {}
+                             std::vector<TypeSyntaxPtr> *applications = nullptr,
+                             const std::vector<std::string> *parameters = nullptr)
+      : Tokens(tokens), Applications(applications), TypeParameters(parameters) {}
 
   TypeSyntaxPtr parse() {
     if (Tokens.empty())
@@ -473,6 +474,7 @@ public:
 private:
   const std::vector<Token> &Tokens;
   std::vector<TypeSyntaxPtr> *Applications;
+  const std::vector<std::string> *TypeParameters;
   size_t Pos = 0;
   bool InvalidDyn = false;
 
@@ -683,6 +685,8 @@ private:
     }
     if (name.HasWrite || name.IsBlocked)
       return invalid();
+    if (TypeParameters)
+      trait.TypeParameters.insert(TypeParameters->begin(), TypeParameters->end());
 
     auto endOf = [](const Token &token) {
       if (!token.Loc.isValid())
@@ -1105,7 +1109,8 @@ TypeSyntaxPtr Parser::parseTypeSyntax(bool allowAssociatedProjection,
     }
   }
 
-  auto syntax = TypeSyntaxBuilder(tokens, &m_DynTraitApplications).parse();
+  auto syntax = TypeSyntaxBuilder(tokens, &m_DynTraitApplications,
+                                  &m_TypeParameters).parse();
   std::function<void(const TypeSyntaxPtr &)> checkPostfixNullablePayload =
       [&](const TypeSyntaxPtr &node) {
         if (!node)
