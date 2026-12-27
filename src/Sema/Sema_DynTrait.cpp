@@ -213,6 +213,7 @@ bool Sema::checkDynTraitApplications(Module &M) {
           HasError = true;
           valid = false;
         } else {
+          M.DynTraitReferences[&ref] = trait;
           DynTraitType view({ref.Name, ref.NameLoc, {}, trait, {}});
           const auto loc = use.DiagnosticLoc.isValid() ? use.DiagnosticLoc : ref.NameLoc;
           const auto start = DiagnosticEngine::records().size();
@@ -230,6 +231,8 @@ bool Sema::checkDynTraitApplications(Module &M) {
     auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
     const auto start = DiagnosticEngine::records().size();
     auto resolved = resolveDynTraitType(type, true);
+    if (resolved)
+      M.DynTraitReferences[syntax->Trait.get()] = resolved->Trait.Declaration;
     auto formation = llvm::make_scope_exit([&] {
       SemanticEvidence::recordDyn(resolved ? *resolved : *type, syntax->Trait->NameLoc, start);
     });

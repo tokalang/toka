@@ -3080,6 +3080,8 @@ class Module : public ASTNode {
 public:
   // Also covers types in uninstantiated bodies and source-hidden declarations.
   std::vector<TypeSyntaxPtr> DynTraitApplications;
+  // Lexically resolved source uses, including aliases and dormant signatures.
+  std::map<const DynTraitSyntax *, const TraitDecl *> DynTraitReferences;
   // Root uses include casts and dormant bodies that Sema may never instantiate.
   struct WrittenTypeUse {
     TypeSyntaxPtr Syntax;

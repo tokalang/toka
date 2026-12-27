@@ -301,6 +301,7 @@ private:
   std::map<const FunctionDecl *, std::string> FunctionSymbols;
   std::map<const ExternDecl *, std::string> ExternSymbols;
   std::map<const ShapeDecl *, std::string> ShapeSymbols;
+  std::map<const TraitDecl *, std::map<std::string, std::string>> AssociatedSymbols;
   std::map<std::string, Module *> ModuleByPath;
   std::map<Module *, std::map<std::string, std::vector<std::string>>>
       OwnSymbols;
@@ -474,6 +475,8 @@ private:
   std::string functionSymbol(const FunctionDecl *function) const {
     if (!function)
       return {};
+    if (function->DefaultMethodOrigin)
+      function = function->DefaultMethodOrigin;
     auto found = FunctionSymbols.find(function);
     if (found != FunctionSymbols.end())
       return found->second;
@@ -560,6 +563,10 @@ private:
             trait.get(), trait->Loc, trait->Name, SemanticSymbolKind::Trait,
             "trait " + trait->Name, trait->Name, "", moduleScope, trait->IsPub);
         addOwn(module, trait->Name, traitID);
+        for (const auto &item : trait->AssociatedTypes)
+          AssociatedSymbols[trait.get()][item.Name] = addSymbol(
+              nullptr, item.Loc, item.Name, SemanticSymbolKind::TypeAlias,
+              "type " + item.Name, item.Name, traitID, traitID, trait->IsPub);
         for (const auto &method : trait->Methods)
           collectFunction(module, method.get(), SemanticSymbolKind::Method,
                           traitID, trait->IsPub);
@@ -582,8 +589,9 @@ private:
         if (shape != OwnSymbols[module].end() && !shape->second.empty())
           container = shape->second.front();
         for (const auto &method : impl->Methods)
-          collectFunction(module, method.get(), SemanticSymbolKind::Method,
-                          container, false);
+          if (!method->DefaultMethodOrigin)
+            collectFunction(module, method.get(), SemanticSymbolKind::Method,
+                            container, false);
       }
       for (const auto &global : module->Globals) {
         auto *variable = dynamic_cast<VariableDecl *>(global.get());
@@ -857,7 +865,8 @@ private:
     }
     if (auto *call = dynamic_cast<const MethodCallExpr *>(expression)) {
       visitExpr(call->Object.get(), SemanticReferenceRole::Read);
-      std::string id = functionSymbol(call->ResolvedFn);
+      std::string id = functionSymbol(call->DynDispatch ? call->DynDispatch->Declaration
+                                                       : call->ResolvedFn);
       addOccurrence(id, SemanticReferenceRole::Call,
                     rangeFor(call->Loc, call->Method));
       for (const auto &argument : call->Args)
@@ -998,6 +1007,20 @@ private:
       if (!module || module->IsInterface)
         continue;
       CurrentModule = module;
+      for (const auto &[use, trait] : module->DynTraitReferences) {
+        auto target = NodeSymbols.find(trait);
+        if (target == NodeSymbols.end())
+          continue;
+        addOccurrence(target->second, SemanticReferenceRole::Type,
+                      rangeFor(use->NameLoc, use->Name));
+        for (const auto &binding : use->Bindings) {
+          const auto &items = AssociatedSymbols[trait];
+          auto item = items.find(binding.Name);
+          if (item != items.end())
+            addOccurrence(item->second, SemanticReferenceRole::Type,
+                          rangeFor(binding.NameBegin, binding.Name));
+        }
+      }
       SourceLocation start = SM.loadFile(module->SourcePath);
       if (start.isInvalid())
         continue;
