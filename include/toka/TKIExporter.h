@@ -11,6 +11,7 @@ namespace toka {
 struct InterfaceBodyUses {
   bool Complete = true;
   std::set<const FunctionDecl *> Callees;
+  std::set<std::string> UnresolvedCalls;
   std::vector<std::shared_ptr<Type>> ValueTypes;
 };
 
@@ -48,7 +49,7 @@ private:
   void exportShape(const ShapeDecl &decl);
   void exportTrait(const TraitDecl &decl);
   void exportImpl(const ImplDecl &decl);
-  void exportFunction(const FunctionDecl &decl, bool forceKeepBody = false);
+  void exportFunction(const FunctionDecl &decl);
   void exportExtern(const ExternDecl &decl);
   void exportGlobal(const Stmt &stmt);
 

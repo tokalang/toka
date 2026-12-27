@@ -429,10 +429,16 @@ void TKIExporter::exportModule(const Module &module) {
         };
         for (size_t i = 0; i < module.Functions.size(); ++i)
             add("f/" + std::to_string(i), module.Functions[i].get());
-        for (size_t i = 0; i < module.Impls.size(); ++i)
-            for (size_t j = 0; j < module.Impls[i]->Methods.size(); ++j)
-                add("i/" + std::to_string(i) + "/" + std::to_string(j),
-                    module.Impls[i]->Methods[j].get());
+        for (size_t i = 0; i < module.Traits.size(); ++i)
+            for (size_t j = 0; j < module.Traits[i]->Methods.size(); ++j)
+                add("t/" + std::to_string(i) + "/" + std::to_string(j),
+                    module.Traits[i]->Methods[j].get());
+        for (size_t i = 0; i < module.Impls.size(); ++i) {
+            size_t index = 0;
+            for (const auto &method : module.Impls[i]->Methods)
+                if (!method->DefaultMethodOrigin)
+                    add("i/" + std::to_string(i) + "/" + std::to_string(index++), method.get());
+        }
         writeln("// @meta local_body_definitions: " + definitions);
     }
     writeln("// @meta format_version: " + std::string(TOKA_INTERFACE_FORMAT_VERSION));
@@ -487,9 +493,15 @@ void TKIExporter::selectLocalBodies(const Module &module) {
             if (genericImpl || !fn->GenericParams.empty()) templates.insert(fn);
         }
     };
-    for (const auto &fn : module.Functions) add(fn.get());
+    for (const auto &fn : module.Functions) add(fn.get(), fn->IsDefaultHelper);
+    for (const auto &trait : module.Traits)
+        if (trait->GenericParams.empty())
+            for (const auto &method : trait->Methods)
+                if (method->GenericParams.empty() && method->Effect == EffectKind::None)
+                    add(method.get(), true);
     for (const auto &impl : module.Impls)
-        for (const auto &fn : impl->Methods) add(fn.get(), !impl->GenericParams.empty());
+        for (const auto &fn : impl->Methods)
+            if (!fn->DefaultMethodOrigin) add(fn.get(), !impl->GenericParams.empty());
     std::set<const FunctionDecl *> visited;
     std::function<void(const FunctionDecl *)> walk = [&](const FunctionDecl *fn) {
         if (!fn || !visited.insert(fn).second) return;
@@ -766,7 +778,7 @@ void TKIExporter::exportTrait(const TraitDecl &decl) {
         m_OS << "type " << assoc.Name << "\n";
     }
     for (const auto &method : decl.Methods) {
-        exportFunction(*method, /*forceKeepBody=*/false);
+        exportFunction(*method);
     }
     m_Indent--;
     writeln("}");
@@ -814,13 +826,13 @@ void TKIExporter::exportImpl(const ImplDecl &decl) {
 
     // Methods
     for (const auto &method : decl.Methods) {
-        exportFunction(*method, /*forceKeepBody=*/!decl.GenericParams.empty());
+        if (!method->DefaultMethodOrigin) exportFunction(*method);
     }
     m_Indent--;
     writeln("}");
 }
 
-void TKIExporter::exportFunction(const FunctionDecl &decl, bool forceKeepBody) {
+void TKIExporter::exportFunction(const FunctionDecl &decl) {
     indent();
     if (decl.IsPub) m_OS << "pub ";
     else if (decl.isPkg()) m_OS << "pkg ";
@@ -957,7 +969,6 @@ void TKIExporter::exportFunction(const FunctionDecl &decl, bool forceKeepBody) {
         indent();
     }
 
-    (void)forceKeepBody;
     if (decl.Body &&
         (m_LocalBodies.count(&decl) ||
          (m_RetainOutcomeBodies && decl.ResolvedOutcomeTransition))) {
@@ -1114,8 +1125,22 @@ void TKIExporter::exportExpr(const Expr *expr, bool stripHats) {
     if (m_BodyUses) {
         if (expr->ResolvedType) m_BodyUses->ValueTypes.push_back(expr->ResolvedType);
         const FunctionDecl *callee = nullptr;
-        if (auto *call = dynamic_cast<const CallExpr *>(expr)) callee = call->ResolvedFn;
-        if (auto *method = dynamic_cast<const MethodCallExpr *>(expr)) callee = method->ResolvedFn;
+        auto defaults = [&](const auto &plans) {
+            for (const auto &[index, plan] : plans)
+                for (const auto &slot : plan.Slots)
+                    if (slot.Implementation && slot.Implementation->DefaultMethodOrigin &&
+                        slot.Implementation->InterfaceLocalBody)
+                        m_BodyUses->Callees.insert(slot.Implementation);
+        };
+        if (auto *call = dynamic_cast<const CallExpr *>(expr)) {
+            defaults(call->DynArguments);
+            callee = call->ResolvedFn;
+            if (!callee) m_BodyUses->UnresolvedCalls.insert(call->Callee);
+        }
+        if (auto *method = dynamic_cast<const MethodCallExpr *>(expr)) {
+            defaults(method->DynArguments);
+            if (!method->DynDispatch) callee = method->ResolvedFn;
+        }
         if (auto *closure = dynamic_cast<const ClosureExpr *>(expr)) callee = closure->ResolvedInvoke;
         if (callee) m_BodyUses->Callees.insert(callee);
     }

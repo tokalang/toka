@@ -849,6 +849,12 @@ bool ModuleResolver::parseRecursive(const std::string &filename,
     std::set<FunctionDecl *> templates;
     for (size_t i = 0; i < module->Functions.size(); ++i)
       definitions["f/" + std::to_string(i)] = module->Functions[i].get();
+    for (size_t i = 0; i < module->Traits.size(); ++i)
+      for (size_t j = 0; j < module->Traits[i]->Methods.size(); ++j) {
+        auto *method = module->Traits[i]->Methods[j].get();
+        definitions["t/" + std::to_string(i) + "/" + std::to_string(j)] = method;
+        templates.insert(method);
+      }
     for (size_t i = 0; i < module->Impls.size(); ++i)
       for (size_t j = 0; j < module->Impls[i]->Methods.size(); ++j) {
         definitions["i/" + std::to_string(i) + "/" + std::to_string(j)] =
@@ -877,6 +883,16 @@ bool ModuleResolver::parseRecursive(const std::string &filename,
     }
   }
   if (finalIsInterface) {
+    for (size_t i = 0; i < module->Traits.size(); ++i)
+      for (size_t j = 0; j < module->Traits[i]->Methods.size(); ++j) {
+        auto *method = module->Traits[i]->Methods[j].get();
+        if (method->Body && !seen.count("t/" + std::to_string(i) + "/" +
+                                       std::to_string(j))) {
+          DiagnosticEngine::report(DiagLoc{}, DiagID::ERR_FILE_IO,
+                                   "Missing executable trait default definition");
+          return false;
+        }
+      }
     for (size_t i = 0; i < module->Functions.size(); ++i) {
       auto *fn = module->Functions[i].get();
       const bool isOutcomeContractBody =

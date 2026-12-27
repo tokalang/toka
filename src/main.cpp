@@ -1990,6 +1990,8 @@ int main(int argc, char **argv) {
       if (!(emitInterface && ast->IsRootModule && !ast->IsInterface) &&
           !(ast->IsInterface && ast->HasLocalBodyPolicy)) continue;
       for (auto &fn : ast->Functions) snapshot(fn.get());
+      for (auto &trait : ast->Traits)
+        for (auto &fn : trait->Methods) snapshot(fn.get());
       for (auto &impl : ast->Impls)
         if (impl->GenericParams.empty())
           for (auto &fn : impl->Methods) snapshot(fn.get());
