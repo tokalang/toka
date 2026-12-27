@@ -440,9 +440,9 @@ def generate_rebuild_plan(current_graph: dict, old_manifest: dict) -> dict:
             continue
 
         # 1. Target & Compiler Version verification
-        if (curr_info.get("target_triple") != old_info.get("target_triple") or
-            curr_info.get("compiler_version") != old_info.get("compiler_version") or
-            curr_info.get("interface_version") != old_info.get("interface_version")):
+        identity = ("target_triple", "compiler_version", "interface_version",
+                    "language_epoch", "encap_epoch", "local_body_policy")
+        if any(curr_info.get(key) != old_info.get(key) for key in identity):
             dirty_map[m_path] = {"reason": "version/target changed", "dirty_deps": []}
             continue
 
@@ -473,6 +473,18 @@ def generate_rebuild_plan(current_graph: dict, old_manifest: dict) -> dict:
             reason = "hash changed" if curr_info.get("kind") == "source" else "stale interface"
             dirty_map[m_path] = {"reason": reason, "dirty_deps": []}
             continue
+
+        # A resolver change may select a different trait without changing
+        # the caller's bytes. Retained default bodies are part of the surface.
+        if (curr_info.get("shadow_coordinate") != old_info.get("shadow_coordinate") or
+                curr_info.get("dependencies") != old_info.get("dependencies") or
+                curr_info.get("replay_surface_hash") != old_info.get("replay_surface_hash")):
+            dirty_map[m_path] = {"reason": "replay identity changed", "dirty_deps": []}
+            continue
+
+        interface = curr_outputs.get("interface")
+        if interface and calculate_file_hash(interface) != old_info.get("interface_output_hash"):
+            dirty_map[m_path] = {"reason": "stale interface", "dirty_deps": []}
 
     # 4. Dependency contagion checking (DFS with memoization)
     memo = {}
@@ -665,6 +677,10 @@ def main():
         # 3. Re-generate dependencies graph to record final success state
         success_graph = run_tokac_dump(args.tokac, c_args, args.entry_files, env=env)
         populate_submodule_outputs(success_graph, build_dir)
+        for info in success_graph["modules"].values():
+            interface = info.get("outputs", {}).get("interface")
+            if interface:
+                info["interface_output_hash"] = calculate_file_hash(interface)
         success_graph["native_package_fingerprint"] = native_fingerprint
         save_manifest(args.manifest, success_graph)
         print("Build successful!")

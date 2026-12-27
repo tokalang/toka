@@ -65,6 +65,7 @@ struct ModuleResolutionInfo {
     std::string CacheStatusReason;
     std::string SourceHash;
     std::string ContentHash;
+    std::string ReplaySurfaceHash;
     std::string SourcePath;
     std::string MemoryEvidenceStatus;
     std::string MemoryEvidenceReason;

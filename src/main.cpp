@@ -1851,6 +1851,10 @@ int main(int argc, char **argv) {
         llvm::outs() << "      \"target_triple\": \"" << escapeJsonString(toka::Parser::TargetTriple) << "\",\n";
         llvm::outs() << "      \"compiler_version\": \"" << TOKA_COMPILER_INTERFACE_VERSION << "\",\n";
         llvm::outs() << "      \"interface_version\": \"" << TOKA_INTERFACE_FORMAT_VERSION << "\",\n";
+        llvm::outs() << "      \"language_epoch\": \"" << toka::getActiveLanguageEpoch() << "\",\n";
+        llvm::outs() << "      \"encap_epoch\": \"" << toka::getActiveEncapEpoch() << "\",\n";
+        llvm::outs() << "      \"local_body_policy\": \"" << TOKA_LOCAL_BODY_POLICY << "\",\n";
+        llvm::outs() << "      \"replay_surface_hash\": \"" << escapeJsonString(info.ReplaySurfaceHash) << "\",\n";
         llvm::outs() << "      \"source_hash\": \"" << escapeJsonString(info.SourceHash) << "\",\n";
         llvm::outs() << "      \"content_hash\": \"" << escapeJsonString(info.ContentHash) << "\",\n";
         llvm::outs() << "      \"memory_evidence_status\": \""

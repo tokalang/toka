@@ -746,6 +746,7 @@ bool ModuleResolver::parseRecursive(const std::string &filename,
   info.CacheStatusReason = cacheStatusReason;
   info.SourceHash = sourceHash;
   info.ContentHash = contentHash;
+  if (finalIsInterface) info.ReplaySurfaceHash = meta.ReplaySurfaceHash;
   // Prefer the resolver-selected source candidate over interface metadata.
   // `source_path` remains untrusted loading/cache metadata in Slice 0 and can
   // never grant a shadow crate coordinate by itself.
