@@ -15,6 +15,7 @@
 #include "toka/SemanticEvidence.h"
 #include "toka/SourceManager.h"
 #include <algorithm>
+#include <llvm/ADT/ScopeExit.h>
 #include <cctype>
 
 namespace toka {
@@ -214,8 +215,10 @@ bool Sema::checkDynTraitApplications(Module &M) {
         } else {
           DynTraitType view({ref.Name, ref.NameLoc, {}, trait, {}});
           const auto loc = use.DiagnosticLoc.isValid() ? use.DiagnosticLoc : ref.NameLoc;
+          const auto start = DiagnosticEngine::records().size();
           if (!validateDynTraitObjectSafety(view, loc))
             valid = false;
+          SemanticEvidence::recordDyn(view, ref.NameLoc, start);
         }
       }
       return false;
@@ -225,7 +228,11 @@ bool Sema::checkDynTraitApplications(Module &M) {
     return valid;
   for (const auto &syntax : M.DynTraitApplications) {
     auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
+    const auto start = DiagnosticEngine::records().size();
     auto resolved = resolveDynTraitType(type, true);
+    auto formation = llvm::make_scope_exit([&] {
+      SemanticEvidence::recordDyn(resolved ? *resolved : *type, syntax->Trait->NameLoc, start);
+    });
     if (!resolved || !validateDynTraitObjectSafety(*resolved, syntax->Trait->NameLoc)) {
       valid = false;
       continue;
@@ -697,6 +704,10 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
           plan->Writable = write;
           auto receiver = makeAccessPath(Met->Object.get());
           plan->Receiver = canonicalizeAccessPath(receiver);
+          auto dispatch = llvm::make_scope_exit([&] {
+            if (!m_D3SpeculativeCallDepth && !m_IsPrecomputingCaptures)
+              SemanticEvidence::recordDyn(*view, Met->Loc, dynamicDiagnosticStart, plan.get());
+          });
           auto receiverOp = write ? PALOperationClass::ExclusivePayloadBorrow
                                   : PALOperationClass::SharedPayloadBorrow;
           if (write) {

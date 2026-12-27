@@ -1705,6 +1705,9 @@ std::shared_ptr<toka::Type> Sema::checkExpr(Expr *E) {
       attach(E->RawAddressViewFacts);
     }
   }
+  if (SemanticEvidence::dynEnabled() && !m_D3SpeculativeCallDepth &&
+      !m_IsPrecomputingCaptures)
+    SemanticEvidence::recordDynArguments(*E, expressionDiagnosticStart);
   if (finalSuccess && exactWrite) m_NullStorageBindings.clear();
   if (finalSuccess && (dynamic_cast<MatchExpr *>(E) || dynamic_cast<GuardExpr *>(E) ||
                        dynamic_cast<LoopExpr *>(E) || dynamic_cast<ForExpr *>(E)))

@@ -2,6 +2,8 @@
 #include "toka/SemanticEvidence.h"
 #include "toka/DiagnosticEngine.h"
 #include "toka/SourceManager.h"
+#include "toka/AST.h"
+#include <llvm/Support/JSON.h>
 #include <algorithm>
 #include <functional>
 #include <ostream>
@@ -10,6 +12,7 @@
 namespace toka {
 
 bool SemanticEvidence::Enabled = false;
+bool SemanticEvidence::IncludeDyn = false;
 bool SemanticEvidence::CallTransferShadowEnabled = false;
 bool SemanticEvidence::GenericBodyCallQualificationEnabled = false;
 bool SemanticEvidence::CodeGenAuthorityEnabled = false;
@@ -86,10 +89,10 @@ bool SemanticEvidenceLocation::operator==(
 bool SemanticDecisionRecord::operator<(
     const SemanticDecisionRecord &rhs) const {
   return std::tie(Rule, Operation, Decision, Reason, Subject, Origin,
-                  PrimaryLocation, OriginLocation) <
+                  PrimaryLocation, OriginLocation, DynFacts) <
          std::tie(rhs.Rule, rhs.Operation, rhs.Decision, rhs.Reason,
                   rhs.Subject, rhs.Origin, rhs.PrimaryLocation,
-                  rhs.OriginLocation);
+                  rhs.OriginLocation, rhs.DynFacts);
 }
 
 bool SemanticDecisionRecord::operator==(
@@ -98,7 +101,7 @@ bool SemanticDecisionRecord::operator==(
          Decision == rhs.Decision && Reason == rhs.Reason &&
          Subject == rhs.Subject && Origin == rhs.Origin &&
          PrimaryLocation == rhs.PrimaryLocation &&
-         OriginLocation == rhs.OriginLocation;
+         OriginLocation == rhs.OriginLocation && DynFacts == rhs.DynFacts;
 }
 
 bool CedeObligationRecord::operator<(const CedeObligationRecord &rhs) const {
@@ -367,7 +370,10 @@ bool ConditionalFactRecord::operator==(
          ConditionalOn == rhs.ConditionalOn && Location == rhs.Location;
 }
 
-void SemanticEvidence::enable(bool value) {
+bool SemanticEvidence::dynEnabled() { return Enabled && IncludeDyn; }
+
+void SemanticEvidence::enable(bool value, bool includeDyn) {
+  IncludeDyn = includeDyn;
   Enabled = value;
   CallTransferShadowEnabled = false;
   GenericBodyCallQualificationEnabled = false;
@@ -597,7 +603,105 @@ void SemanticEvidence::record(SemanticRuleID rule,
     return;
   Records.push_back({rule, operation, decision, reason, std::move(subject),
                      std::move(origin), resolveLocation(primaryLoc),
-                     resolveLocation(originLoc)});
+                     resolveLocation(originLoc), {}});
+}
+
+void SemanticEvidence::recordDyn(const DynTraitType &view, SourceLocation loc,
+                                 size_t diagnosticStart, const DynMethodPlan *method,
+                                 const DynArgumentPlan *argument) {
+  if (!dynEnabled())
+    return;
+  const auto &diagnostics = DiagnosticEngine::records();
+  auto failure = std::find_if(
+      diagnostics.begin() + std::min(diagnosticStart, diagnostics.size()),
+      diagnostics.end(), [](const auto &d) { return d.Level == DiagLevel::Error; });
+  const bool reject = failure != diagnostics.end();
+  const auto &ref = view.Trait;
+  auto location = [](SourceLocation position) {
+    auto p = resolveLocation(position);
+    return llvm::json::Object{{"file", p.File}, {"line", p.Line}, {"column", p.Column}};
+  };
+  llvm::json::Array bindings;
+  for (const auto &item : ref.Bindings)
+    bindings.push_back(llvm::json::Object{
+        {"name", item.Name}, {"type", item.Value->canonicalIdentity()},
+        {"name_location", location(item.NameBegin)}, {"type_location", location(item.TypeBegin)}});
+  llvm::json::Object facts{
+      {"trait", ref.Declaration ? ref.Declaration->DefinitionId : ""},
+      {"schema", view.schemaIdentity()}, {"bindings", std::move(bindings)}};
+  auto op = SemanticOperation::DynFormation;
+  auto origin = ref.Declaration ? ref.Declaration->Loc : ref.NameLoc;
+  std::string subject = ref.Name;
+  std::string source;
+  if (method || argument) {
+    bool writable = method ? method->Writable : argument->Writable;
+    const auto &path = method ? method->Receiver : argument->Path;
+    source = path.toLegacyString();
+    facts["permission"] = writable ? "exclusive" : "shared";
+    facts["source"] = source;
+    facts["source_location"] = location(path.RootLoc);
+  }
+  if (method) {
+    op = SemanticOperation::DynCall;
+    origin = method->Declaration->Loc;
+    subject = method->Declaration->Name;
+    const auto &signature = *method->Signature;
+    facts["method"] = subject;
+    facts["slot"] = method->Slot;
+    facts["receiver_writable"] = view.IsWritable;
+    facts["result"] = signature.ResolvedReturnType->canonicalIdentity();
+    llvm::json::Array arguments, dependencies;
+    for (size_t i = 0; i < method->Arguments.size(); ++i)
+      arguments.push_back(llvm::json::Object{
+          {"source", method->Arguments[i].toLegacyString()},
+          {"type", signature.Args[i + 1].ResolvedType->canonicalIdentity()},
+          {"transfer", method->Consumed[i] ? "consume" : "borrow"}});
+    for (const auto &root : signature.LifeDependencies)
+      dependencies.push_back(llvm::json::Object{{"member", ""}, {"source", root}});
+    for (const auto &[member, roots] : signature.MemberDependencies)
+      for (const auto &root : roots)
+        dependencies.push_back(llvm::json::Object{{"member", member}, {"source", root}});
+    facts["arguments"] = std::move(arguments);
+    facts["dependencies"] = std::move(dependencies);
+  } else if (argument) {
+    op = argument->Forwarded ? SemanticOperation::DynForward : SemanticOperation::DynErasure;
+    // Only an accepted concrete erasure selects implementations statically.
+    if (!reject && argument->Implementation) {
+      facts["owner"] = argument->OwnerIdentity;
+      llvm::json::Array targets;
+      for (const auto &slot : argument->Slots) {
+        const auto *selected = slot.Implementation;
+        targets.push_back(llvm::json::Object{
+            {"slot", targets.size()}, {"method", selected->Name},
+            {"symbol", selected->CodegenName}, {"default", selected->DefaultMethodOrigin != nullptr}});
+      }
+      facts["targets"] = std::move(targets);
+    }
+  }
+  std::string encoded;
+  llvm::raw_string_ostream stream(encoded);
+  if (reject) facts["diagnostic"] = failure->Code;
+  stream << llvm::json::Value(std::move(facts));
+  stream.flush();
+  auto primary = resolveLocation(loc);
+  if (reject)
+    primary = {failure->File, unsigned(failure->Line), unsigned(failure->Column)};
+  Records.push_back({SemanticRuleID::DynDispatch001, op,
+      reject ? SemanticDecision::Reject : SemanticDecision::Allow,
+      reject ? SemanticReason::DynContractRejected : SemanticReason::DynContractSatisfied,
+      subject, source, primary, resolveLocation(origin), std::move(encoded)});
+}
+
+void SemanticEvidence::recordDynArguments(const Expr &expr, size_t start) {
+  auto record = [&](const auto &call) {
+    for (const auto &[index, argument] : call.DynArguments)
+      if (argument.Target && index < call.Args.size())
+        recordDyn(*argument.Target, call.Args[index]->Loc, start, nullptr, &argument);
+  };
+  if (auto *call = dynamic_cast<const CallExpr *>(&expr))
+    record(*call);
+  if (auto *call = dynamic_cast<const MethodCallExpr *>(&expr))
+    record(*call);
 }
 
 void SemanticEvidence::recordCedeObligation(
@@ -619,7 +723,7 @@ void SemanticEvidence::dumpJSON(std::ostream &out) {
   std::sort(Records.begin(), Records.end());
   Records.erase(std::unique(Records.begin(), Records.end()), Records.end());
   out << "{\"schema\":\"toka.semantic-evidence\",\"version\":"
-      << SchemaVersion << ",\"records\":[";
+      << (IncludeDyn ? 2 : SchemaVersion) << ",\"records\":[";
   for (size_t i = 0; i < Records.size(); ++i) {
     if (i != 0)
       out << ',';
@@ -634,6 +738,8 @@ void SemanticEvidence::dumpJSON(std::ostream &out) {
     dumpLocation(out, record.PrimaryLocation);
     out << ",\"origin_location\":";
     dumpLocation(out, record.OriginLocation);
+    if (!record.DynFacts.empty())
+      out << ",\"dyn\":" << record.DynFacts;
     out << '}';
   }
   out << "]}\n";
@@ -1432,6 +1538,7 @@ const char *toString(SemanticRuleID value) {
   case SemanticRuleID::TKIReplay001: return "TKI-REPLAY-001";
   case SemanticRuleID::TKICache001: return "TKI-CACHE-001";
   case SemanticRuleID::UnsafePub001: return "UNSAFE-PUB-001";
+  case SemanticRuleID::DynDispatch001: return "DYN-DISPATCH-001";
   case SemanticRuleID::ErrorProp001: return "ERROR-PROP-001";
   }
   return "PAL-PATH-001";
@@ -1455,6 +1562,10 @@ const char *toString(SemanticOperation value) {
   case SemanticOperation::ExecutionBoundaryCapture: return "ExecutionBoundaryCapture";
   case SemanticOperation::ExecutionBoundaryArgument: return "ExecutionBoundaryArgument";
   case SemanticOperation::InterfaceReplay: return "InterfaceReplay";
+  case SemanticOperation::DynFormation: return "DynFormation";
+  case SemanticOperation::DynErasure: return "DynErasure";
+  case SemanticOperation::DynForward: return "DynForward";
+  case SemanticOperation::DynCall: return "DynCall";
   case SemanticOperation::ErrorPropagation: return "ErrorPropagation";
   }
   return "InterfaceReplay";
@@ -1497,6 +1608,8 @@ const char *toString(SemanticReason value) {
   case SemanticReason::DirectErrorMatch: return "DirectErrorMatch";
   case SemanticReason::ExplicitErrorConversion: return "ExplicitErrorConversion";
   case SemanticReason::MissingErrorConversion: return "MissingErrorConversion";
+  case SemanticReason::DynContractSatisfied: return "DynContractSatisfied";
+  case SemanticReason::DynContractRejected: return "DynContractRejected";
   case SemanticReason::PartialMoveUnsupported: return "PartialMoveUnsupported";
   }
   return "UnknownProvenance";

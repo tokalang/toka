@@ -135,6 +135,7 @@ void printHelp() {
       << "                                  Emit local object-bound Outcome "
          "attestations into .tki.tsm\n"
       << "  --explain[=json] <code>         Explain a diagnostic code\n"
+      << "  --semantic-evidence=v2          Include structured dyn decisions\n"
       << "  --semantic-evidence=json        Emit public semantic evidence v1\n"
       << "  --cede-obligations=json         Emit frozen RC8 cede evidence v1 "
          "replay\n"
@@ -840,6 +841,7 @@ int main(int argc, char **argv) {
   bool dumpAssignmentStats = false;
   bool dumpHandleSurfaceStats = false;
   bool dumpSemanticEvidence = false;
+  bool dumpDynEvidence = false;
   bool dumpCedeObligations = false;
   bool dumpCedeObligationsV2 = false;
   bool dumpCallTransferShadow = false;
@@ -1026,6 +1028,8 @@ int main(int argc, char **argv) {
       dumpAssignmentStats = true;
     } else if (arg == "--dump-handle-surface-stats=json") {
       dumpHandleSurfaceStats = true;
+    } else if (arg == "--semantic-evidence=v2") {
+      dumpSemanticEvidence = dumpDynEvidence = true;
     } else if (arg == "--semantic-evidence=json" ||
                arg == "--dump-semantic-evidence=json") {
       dumpSemanticEvidence = true;
@@ -1641,7 +1645,7 @@ int main(int argc, char **argv) {
   toka::SemanticEvidence::enable(
       dumpSemanticEvidence || dumpCedeObligations || dumpCallTransferShadow ||
       dumpNonCallTransferShadow || dumpCapabilities || dumpTodoGoals ||
-      dumpConditionalFacts || stage0CodeGenAuthority);
+      dumpConditionalFacts || stage0CodeGenAuthority, dumpDynEvidence);
   toka::SemanticEvidence::enableCallTransferShadow(dumpCallTransferShadow ||
                                                    stage0CodeGenAuthority);
   toka::SemanticEvidence::enableGenericBodyCallQualification(

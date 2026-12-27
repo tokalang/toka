@@ -62,11 +62,11 @@ def identity(prefix, value):
                                              separators=(',', ':')).encode()).hexdigest()
 
 
-def view(document, kind, target, decision, source, graph, sdk_root, raw):
+def view(document, kind, target, decision, source, graph, sdk_root, raw, version=1):
     source = str(Path(source).resolve())
     if kind == 'file':target = str(Path(target).resolve())
-    if not isinstance(document, dict) or document.get('schema') != 'toka.semantic-evidence' or document.get('version') != 1 or not isinstance(document.get('records'), list):
-        raise RuntimeError('compiler did not produce public evidence v1')
+    if not isinstance(document, dict) or document.get('schema') != 'toka.semantic-evidence' or version not in (1, 2) or document.get('version') != version or not isinstance(document.get('records'), list):
+        raise RuntimeError(f'compiler did not produce public evidence v{version}')
     records = document['records']
     known_paths = {source}
     decisions = set()
@@ -80,9 +80,9 @@ def view(document, kind, target, decision, source, graph, sdk_root, raw):
                 known_paths.add(str(Path(location['file']).resolve()))
         if record.get('decision') not in ('Allow', 'Reject', 'ConservativeReject'):
             raise RuntimeError('compiler evidence has an invalid decision')
-        decision_id = identity('decision-v1-', record)
+        decision_id = identity(f'decision-v{version}-', record)
         reason = {key: record[key] for key in ('reason', 'subject', 'origin', 'primary_location', 'origin_location')}
-        reason_id = identity('reason-v1-', reason)
+        reason_id = identity(f'reason-v{version}-', reason)
         decisions.add(decision_id)
         annotated.append(dict(record, decision_id=decision_id, reason_id=reason_id,
                               source=source_origin(record['primary_location']['file'], graph, sdk_root),
@@ -105,7 +105,7 @@ def view(document, kind, target, decision, source, graph, sdk_root, raw):
     for record in selected:
         reasons[record['reason_id']] = {key: record[key] for key in
             ('reason', 'subject', 'origin', 'primary_location', 'origin_location', 'source', 'origin_source')}
-    return {'schema':'toka.semantic-evidence-view', 'version':1,
+    return {'schema':'toka.semantic-evidence-view', 'version':version,
             'scope':{'kind':kind, 'target':decision if kind == 'decision' else target,
                      'output_filtered':len(selected) < len(records)},
             'analysis':{'scope':'full', 'exit_code':raw.returncode,
@@ -136,6 +136,7 @@ def main(argv=None):
         parser.add_argument('--sdk-lib', type=Path, required=True)
         parser.add_argument('source', type=Path)
         parser.add_argument('--json', action='store_true')
+        parser.add_argument('--version', type=int, choices=(1, 2), default=1)
         parser.add_argument('--scope', default='file')
         parser.add_argument('--target', type=Path)
         parser.add_argument('--decision')
@@ -143,6 +144,7 @@ def main(argv=None):
         parser.add_argument('-I', dest='includes', action='append', default=[])
         parser.add_argument('-o')
         args = parser.parse_args(argv)
+        report['version'] = args.version
         report['scope'].update(kind=args.scope, target=args.decision if args.scope == 'decision' else str(args.target or args.source))
         if args.scope not in ('file','decision','all'):
             raise ConfigurationError('invalid evidence scope: ' + args.scope)
@@ -167,7 +169,8 @@ def main(argv=None):
                                       'node':packages.package_node_id(entry)}
                                      for entry in packages.read_lock(root/'package.lock').values()]}
         compiler = args.compiler.resolve()
-        command = [str(compiler),'--semantic-evidence=json','--check-only','-I',str(args.sdk_lib),*flags]
+        protocol = '--semantic-evidence=v2' if args.version == 2 else '--semantic-evidence=json'
+        command = [str(compiler),protocol,'--check-only','-I',str(args.sdk_lib),*flags]
         for include in args.includes:command += ['-I',include]
         if args.o:command += ['-o',args.o]
         command.append(str(source))
@@ -181,7 +184,7 @@ def main(argv=None):
         if isinstance(document, dict) and isinstance(document.get('records'), list):
             report['analysis']['records_total'] = len(document['records'])
         scoped = view(document, args.scope, target, args.decision, str(source), graph,
-                      str(args.sdk_lib.resolve().parent), raw)
+                      str(args.sdk_lib.resolve().parent), raw, args.version)
         report.update(scoped)
         report['scope']['input'] = argv
         report['result'] = report['analysis']['result']
