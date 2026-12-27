@@ -1,0 +1,12 @@
+pub trait @Base {}
+pub trait @Read
+where:
+    Self: @Base
+{
+    type Item
+    pub fn get(self) -> Item
+    pub fn value(self) -> Item { return self.get() }
+    pub fn code(self) -> i32 { return helper() }
+}
+fn helper() -> i32 { return 7 }
+pub fn inspect(r: dyn @Read<Item=i32>) -> i32 { return r.value() + r.code() }

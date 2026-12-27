@@ -309,6 +309,10 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/tools/scripts/test_dyn_trait_semantics.py
                 --build-dir ${CMAKE_BINARY_DIR})
+        add_test(NAME toka_dyn_trait_replay
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/scripts/test_dyn_trait_replay.py
+                --build-dir ${CMAKE_BINARY_DIR})
         add_test(NAME toka_dyn_trait_codegen
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/tools/scripts/test_dyn_trait_codegen.py

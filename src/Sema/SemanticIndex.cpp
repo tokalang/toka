@@ -504,6 +504,10 @@ private:
     for (Module *module : Modules) {
       if (!module)
         continue;
+      // The resolver keeps the provider source path as declaration identity.
+      // Token offsets of an imported interface belong to the actual .tki.
+      if (module->IsInterface && !module->ResolvedPath.empty())
+        NormalizedFiles[module->SourcePath + "#interface"] = normalizeFile(module->ResolvedPath);
       ModuleByPath[normalizedFile(module->ResolvedPath)] = module;
       ModuleByPath[normalizedFile(module->SourcePath)] = module;
       std::vector<std::string> imports;
