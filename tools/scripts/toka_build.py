@@ -569,6 +569,18 @@ def main():
         if preparation.returncode != 0:
             sys.exit(1)
 
+        # Standalone planner invocations must use the same resolver identity
+        # as the native facade. Explicit compiler coordinates take precedence.
+        if "--workspace-node" not in c_args and "--workspace-root" not in c_args:
+            node = subprocess.run([sys.executable, str(helper), "workspace-node"],
+                                  capture_output=True, text=True, env=env)
+            if node.returncode:
+                sys.stderr.write(node.stderr)
+                sys.exit(node.returncode)
+            if node.stdout.strip():
+                c_args += ["--workspace-node", node.stdout.strip(),
+                           "--workspace-root", str(Path.cwd().resolve())]
+
     # Resolve the graph before native metadata so the native cache incorporates
     # the exact Toka target triple rather than only host-local package inputs.
     current_graph = run_tokac_dump(args.tokac, c_args, args.entry_files, env=env)
