@@ -62,6 +62,50 @@ void CodeGen::genImpl(const ImplDecl *decl, bool declOnly,
   m_CurrentSelfType.clear();
 }
 
+// A shared scalar method takes self by value. Its dictionary entry must
+// accept the borrowed data pointer, just like every other receiver.
+static llvm::Function *scalarReceiverEntry(llvm::Function *method,
+                                           llvm::FunctionType *slot,
+                                           llvm::Type *scalar, bool sret) {
+  const unsigned self = sret ? 1 : 0;
+  if (!scalar || (!scalar->isIntegerTy() && !scalar->isFloatingPointTy()) ||
+      slot->getNumParams() <= self || !slot->getParamType(self)->isPointerTy())
+    return nullptr;
+
+  // Allow exactly the receiver substitution. In particular, do not bridge
+  // a result, trailing argument or hidden result storage mismatch.
+  std::vector<llvm::Type *> types(slot->param_begin(), slot->param_end());
+  types[self] = scalar;
+  if (llvm::FunctionType::get(slot->getReturnType(), types, slot->isVarArg()) !=
+      method->getFunctionType())
+    return nullptr;
+
+  auto *module = method->getParent();
+  auto name = (method->getName() + ".dyn.scalar").str();
+  if (auto *existing = module->getFunction(name))
+    return existing;
+
+  auto *entry = llvm::Function::Create(slot, llvm::GlobalValue::InternalLinkage,
+                                       name, module);
+  auto &context = module->getContext();
+  llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context, "entry", entry));
+  std::vector<llvm::Value *> args;
+  for (auto &arg : entry->args())
+    args.push_back(&arg);
+  args[self] = builder.CreateLoad(scalar, args[self], "self");
+  auto *call = builder.CreateCall(method, args);
+  if (sret) {
+    auto attr = method->getParamAttribute(0, llvm::Attribute::StructRet);
+    entry->addParamAttr(0, attr);
+    call->addParamAttr(0, attr);
+  }
+  if (slot->getReturnType()->isVoidTy())
+    builder.CreateRetVoid();
+  else
+    builder.CreateRet(call);
+  return entry;
+}
+
 llvm::GlobalVariable *CodeGen::getDynVTable(const DynArgumentPlan &plan,
                                             const Expr *arg) {
   const auto *trait = plan.Target->Trait.Declaration;
@@ -93,9 +137,18 @@ llvm::GlobalVariable *CodeGen::getDynVTable(const DynArgumentPlan &plan,
     const bool sret = usesStructReturn(signature, result);
     auto *expected =
         lowerFunctionType(signature, signature->Name, result, sret);
-    if (!expected || function->getFunctionType() != expected ||
-        function->hasStructRetAttr() != sret ||
-        (sret && function->getParamStructRetType(0) != getLLVMType(result))) {
+    const bool validReturn =
+        function->hasStructRetAttr() == sret &&
+        (!sret || function->getParamStructRetType(0) == getLLVMType(result));
+    if (expected && validReturn && function->getFunctionType() != expected &&
+        plan.Source && !signature->Args.empty() && !method->Args.empty() &&
+        !signature->Args.front().IsValueMutable &&
+        !method->Args.front().IsValueMutable) {
+      auto *scalar = getLLVMType(plan.Source->getSoulType());
+      function = scalarReceiverEntry(function, expected, scalar, sret);
+    }
+    if (!expected || !validReturn || !function ||
+        function->getFunctionType() != expected) {
       error(arg, DiagID::ERR_CODEGEN,
             "incompatible dyn slot ABI for " + trait->Name +
                 "::" + method->Name);

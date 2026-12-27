@@ -53,6 +53,22 @@ def inspect(name, ir):
             if function != "main":
                 require("dyn.pair" not in code, "incoming dyn pair was repacked")
         require("alloca { ptr, ptr }" in ir, "missing borrowed pair")
+    elif name in ("scalar", "scalar_bound"):
+        require(len(found) == 1, "repeated erasure must reuse one scalar table")
+        slots = next(iter(found.values()))
+        require(len(slots) == (3 if name == "scalar_bound" else 2) and
+                slots[0].endswith("_out.dyn.scalar") and slots[-1].endswith("_add"),
+                "only by-value receivers need scalar entries")
+        require(re.search(r"define internal i32 @" + re.escape(slots[0]) +
+                          r"\(ptr .*?\) \{\nentry:\n  %self = load i32, ptr .*?\n"
+                          r"  %\w+ = call i32 @\w+_out\(i32 %self\)", ir),
+                "entry must load the scalar for the unchanged direct method")
+        require("define void @" + slots[-1] + "(ptr " in ir,
+                "writable self must still receive the caller's address")
+        if name == "scalar_bound":
+            require(slots[1].endswith("_wide.dyn.scalar") and
+                    re.search(r"call void @\w+_wide\(ptr sret\(%Wide\) .*?, i32 %self, i32 ", ir),
+                    "scalar entry must preserve sret and trailing arguments")
     elif name == "large":
         require(re.search(r"call void %dyn.slot\w*\(ptr sret\(%Wide\).*?, ptr .*?, ptr ", ir),
                 "indirect wide return needs sret, self and captured argument")
@@ -151,7 +167,7 @@ def main():
         print("PASS", name, mode, opt, flush=True)
 
     for opt in ("-O0", "-O2"):
-        for name in ("core", "large", "option", "once", "cleanup"):
+        for name in ("core", "scalar", "scalar_bound", "large", "option", "once", "cleanup"):
             with tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 run(name, "local", (FIXTURES / (name + ".tk")).read_text())

@@ -1,0 +1,19 @@
+trait @Example {
+    type Item
+    pub fn out(self, n: Item) -> Item
+}
+
+impl i32@Example {
+    type Item = i32
+    pub fn out(self, n: i64) -> Item { return self + (n as i32) }
+}
+
+fn read(v: dyn @Example<Item=i32>) -> i32 { return v.out(1) }
+
+fn main() -> i32 {
+    auto x = 25:i32
+    // A by-value receiver adapter must not hide a different argument ABI.
+    return read(x) - 26
+}
+
+// EXPECT: error[E0701]
