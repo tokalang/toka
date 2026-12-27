@@ -50,5 +50,9 @@ fn main() -> i32 {
     // Verify toFormat custom specifier works
     println("JSON format: {:json}", p)
 
+    auto both = string::fmt("{}|{:json}", p, p)
+    if !both.as_str().eq("Point(x=10, y=20)|{\"x\":10,\"y\":20}") {
+        return 1
+    }
     return 0
 }

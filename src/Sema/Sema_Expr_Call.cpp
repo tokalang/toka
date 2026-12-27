@@ -9997,6 +9997,7 @@ void Sema::validateAtomicOrderingArguments(
 // Stage 5c: Object-Oriented Call Expression Check
 std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
   Call->DynArguments.clear();
+  Call->FormatMethods.clear();
   Call->ResolvedCallable.reset();
 
   Stage0TransactionFinalizer stage0TransactionFinalizer(*this, Call);
@@ -10223,6 +10224,21 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
   bool isPrintln = (CallName == "println" || CallName == "std::io::println" || CallName == "print" || CallName == "std::io::print");
   bool isStringFmt = (CallName == "String::fmt" || CallName == "std::string::String::fmt" || CallName == "string::fmt" || CallName == "std::string::string::fmt" || CallName == "fmt" || CallName == "std::string::fmt");
 
+  auto bindFormatMethod = [&](size_t index, const std::string &owner, bool formatted) {
+    const char *name = formatted ? "to_string_fmt" : "to_string";
+    auto methods = MethodDecls.find(owner);
+    if (methods != MethodDecls.end()) {
+      auto method = methods->second.find(name);
+      if (method != methods->second.end() && method->second) {
+        Call->FormatMethods[index] = method->second;
+        return true;
+      }
+    }
+    error(Call->Args[index].get(), DiagID::ERR_SEMA_TYPE_DOES_NOT_IMPLEMENT_TRAIT_OR_METHOD,
+          owner, formatted ? "@ToFormat" : "@ToString", name);
+    return false;
+  };
+
   // New non-magical zero-overhead println/print Sema validation
   if (isPrintln) {
       bool visible = false;
@@ -10319,13 +10335,8 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
               continue;
           }
 
-          std::string requiredMethod = isFmt ? "to_string_fmt" : "to_string";
-          std::string requiredTrait = isFmt ? "@ToFormat" : "@ToString";
-
-          if (!MethodMap.count(soulTy) || !MethodMap[soulTy].count(requiredMethod)) {
-              error(Call->Args[i].get(), DiagID::ERR_SEMA_TYPE_DOES_NOT_IMPLEMENT_TRAIT_OR_METHOD, soulTy, requiredTrait, requiredMethod);
+          if (!bindFormatMethod(i, soulTy, isFmt))
               return toka::Type::fromString("()");
-          }
       }
 
       return toka::Type::fromString("()");
@@ -10365,8 +10376,12 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
     }
     if (isStringFmt || isPrintlnLegacy) {
       std::vector<std::string> formatSpecifiers;
-      if (auto *SE = dynamic_cast<StringExpr*>(Call->Args[0].get())) {
-          std::string fmt = SE->Value;
+      std::string fmt;
+      if (auto *literal = dynamic_cast<StringExpr *>(Call->Args[0].get()))
+          fmt = literal->Value;
+      else if (auto *view = dynamic_cast<ViewStringExpr *>(Call->Args[0].get()))
+          fmt = view->Value;
+      if (!fmt.empty()) {
           size_t lastPos = 0;
           while (lastPos < fmt.size()) {
               size_t startPos = fmt.find('{', lastPos);
@@ -10403,13 +10418,8 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
             continue;
         }
 
-        std::string requiredMethod = isFmt ? "to_string_fmt" : "to_string";
-        std::string requiredTrait = isFmt ? "@ToFormat" : "@ToString";
-
-        if (!MethodMap.count(soulTy) || !MethodMap[soulTy].count(requiredMethod)) {
-            error(Call->Args[i].get(), DiagID::ERR_SEMA_TYPE_DOES_NOT_IMPLEMENT_TRAIT_OR_METHOD, soulTy, requiredTrait, requiredMethod);
+        if (!bindFormatMethod(i, soulTy, isFmt))
             return toka::Type::fromString("()");
-        }
       }
       auto strTy = resolveType(toka::Type::fromString("string"));
       if (!strTy) strTy = resolveType(toka::Type::fromString("String"));

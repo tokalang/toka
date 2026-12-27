@@ -6008,6 +6008,13 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
   bool isPrint = (call->Callee == "print" || (call->Callee.size() > 7 && call->Callee.substr(call->Callee.size() - 7) == "::print"));
   bool isStringFmt = (call->Callee == "String::fmt" || call->Callee == "std::string::String::fmt" || call->Callee == "string::fmt" || call->Callee == "std::string::string::fmt" || call->Callee == "fmt" || call->Callee == "std::string::fmt");
 
+  auto formatFunction = [&](size_t index) -> llvm::Function * {
+    auto selected = call->FormatMethods.find(index);
+    if (selected == call->FormatMethods.end())
+      return nullptr;
+    return m_Module->getFunction(selected->second->CodegenName);
+  };
+
   // New non-magical zero-overhead println/print unrolled code generation
   if (isPrintln || isPrint) {
       if (call->Args.empty())
@@ -6083,9 +6090,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                   }
               } else {
                   std::string soulTy = Type::stripMorphology(argExpr->ResolvedType ? argExpr->ResolvedType->getSoulName() : "");
-                  std::string ownerTy = ownerLinkName(argExpr->ResolvedType);
-                  if (ownerTy.empty())
-                      ownerTy = soulTy;
 
               if (soulTy == "String" || soulTy == "string" || soulTy == "str") {
                   llvm::Value *finalArg = argVal;
@@ -6158,19 +6162,7 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                   }
               }
               else {
-                  std::string funcName = ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-                  llvm::Function *toStrFn = m_Module->getFunction(funcName);
-                  if (!toStrFn) {
-                      std::string traitPrefix = isFmt ? "ToFormat_" : "ToString_";
-                      toStrFn = m_Module->getFunction(traitPrefix + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string"));
-                  }
-                  if (!toStrFn) {
-                      for (auto const &[traitName, traitDecl] : m_Traits) {
-                          std::string traitFunc = traitName + "_" + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-                          toStrFn = m_Module->getFunction(traitFunc);
-                          if (toStrFn) break;
-                      }
-                  }
+                  llvm::Function *toStrFn = formatFunction(argIndex);
 
                   if (toStrFn) {
                       bool isSRet = toStrFn->getReturnType()->isVoidTy();
@@ -6348,9 +6340,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
         if (argIndex < (int)call->Args.size()) {
             std::string soulTy = Type::stripMorphology(call->Args[argIndex]->ResolvedType ? call->Args[argIndex]->ResolvedType->getSoulName() : "");
-            std::string ownerTy = ownerLinkName(call->Args[argIndex]->ResolvedType);
-            if (ownerTy.empty())
-                ownerTy = soulTy;
             PhysEntity argEnt = genExpr(call->Args[argIndex].get());
             llvm::Value *argVal = argEnt.load(m_Builder);
 
@@ -6358,20 +6347,7 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
             if (isFmt) {
                 formatSpecifier = formatSpecifier.substr(1);
             }
-            std::string funcName = ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-
-            llvm::Function *toStrFn = m_Module->getFunction(funcName);
-            if (!toStrFn) {
-                std::string traitPrefix = isFmt ? "ToFormat_" : "ToString_";
-                toStrFn = m_Module->getFunction(traitPrefix + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string"));
-            }
-            if (!toStrFn) {
-                for (auto const &[traitName, traitDecl] : m_Traits) {
-                    std::string traitFunc = traitName + "_" + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-                    toStrFn = m_Module->getFunction(traitFunc);
-                    if (toStrFn) break;
-                }
-            }
+            llvm::Function *toStrFn = formatFunction(argIndex);
 
             if (soulTy == "String" || soulTy == "string" || soulTy == "str") {
                 if (isFmt) {
@@ -6398,6 +6374,10 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                     }
                 }
             } else {
+                if (!toStrFn) {
+                    error(call, DiagID::ERR_CODEGEN_TYPE_DOES_NOT_IMPLEMENT_TO_STRING_OR_T, soulTy);
+                    return nullptr;
+                }
                 bool isSRet = toStrFn->getReturnType()->isVoidTy();
                 llvm::Value *sretAlloca = nullptr;
                 if (isSRet) {
@@ -6408,7 +6388,7 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                 }
 
                 llvm::Value *tmpStr = nullptr;
-                if (toStrFn && argVal) {
+                if (argVal) {
                     llvm::Value *finalArg = argVal;
                     if (toStrFn->arg_size() > (isSRet ? 1 : 0)) {
                         llvm::Type *targetTy = toStrFn->getArg(isSRet ? 1 : 0)->getType();

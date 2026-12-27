@@ -1280,6 +1280,8 @@ struct DynMethodPlan {
 class CallExpr : public Expr {
 public:
   std::map<size_t, DynArgumentPlan> DynArguments;
+  // Formatting intrinsics select a distinct method for each placeholder.
+  std::map<size_t, const FunctionDecl *> FormatMethods;
   std::shared_ptr<const ThreadHandoffSourcePlan> ThreadHandoffSource;
   std::shared_ptr<const PublicThreadPlan> PublicThreadSource;
   NativeSyncFactoryPtr NativeSyncFactorySource;
