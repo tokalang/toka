@@ -1,0 +1,35 @@
+shape Wide(a: i64, b: i64, c: i64, d: i64)
+
+trait @Example {
+    type Item
+    pub fn out(self) -> Item
+    pub fn wide(self, n: Item) -> Wide
+    pub fn add(self#, n: Item)
+}
+
+impl i32@Example {
+    type Item = i32
+    pub fn out(self) -> Item { return self + 1 }
+    pub fn wide(self, n: Item) -> Wide {
+        return Wide(a=self as i64, b=n as i64, c=33:i64, d=44:i64)
+    }
+    pub fn add(self#, n: Item) { self = self + n }
+}
+
+alias View = dyn @Example<Item=i32>
+fn read(v: View) -> i32 { return v.out() }
+fn collect(v: View) -> Wide { return v.wide(7) }
+fn write(v#: View) { v#.add(3) }
+
+fn main() -> i32 {
+    auto x# = 25:i32
+    if x.out() != 26 { return 1 }
+    if read(x) != 26 { return 2 }
+    auto wide = collect(x)
+    if wide.a != 25:i64 { return 3 }
+    if wide.b != 7:i64 { return 4 }
+    if wide.d != 44:i64 { return 5 }
+    write(x#)
+    if x != 28 { return 6 }
+    return read(x) - 29
+}

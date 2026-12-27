@@ -1,0 +1,21 @@
+trait @Example {
+    pub fn out(self) -> i32
+    pub fn add(self#, n: i32)
+}
+
+impl i32@Example {
+    pub fn out(self) -> i32 { return self + 1 }
+    pub fn add(self#, n: i32) { self = self + n }
+}
+
+fn read(v: dyn @Example) -> i32 { return v.out() }
+fn write(v#: dyn @Example) { v#.add(3) }
+
+fn main() -> i32 {
+    auto x# = 25:i32
+    if x.out() != 26 { return 1 }
+    if read(x) != 26 { return 2 }
+    write(x#)
+    if x != 28 { return 3 }
+    return read(x) - 29
+}

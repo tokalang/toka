@@ -5184,6 +5184,13 @@ void Sema::registerGlobals(Module &M) {
         }
       }
 
+      // A template and its trait declared together can use the existing
+      // generic method body replay path, including a consumer-only owner.
+      if (!Impl->TraitName.empty()) {
+        auto *trait = findVisibleTraitDecl(Impl->TraitName, Impl->Loc);
+        if (trait && getDeclOwnerScope(trait) == getDeclOwnerScope(Impl.get()))
+          specializeTraitDefaults(Impl.get(), trait, nullptr, {});
+      }
       std::string baseName = genericImplKey(Impl->TypeName, Impl->Loc);
       GenericImplMap[baseName].push_back(Impl.get());
       
@@ -5205,6 +5212,21 @@ void Sema::registerGlobals(Module &M) {
   }
 
   ms.LexicalSymbols = CurrentScope->Symbols;
+}
+
+// Keep the existing compiler hook symbols. Ordinary methods use the
+// declaring trait's identity even when imported through a different alias.
+std::string Sema::implMethodSymbol(const TraitDecl *trait,
+                                   const std::string &canonicalTrait,
+                                   const std::string &owner,
+                                   const std::string &method) const {
+  if (canonicalTrait.empty())
+    return owner + "_" + method;
+  if (!trait || !trait->GenericParams.empty() ||
+      m_NonDispatchableProtocols.count(trait) || canonicalTrait == "Dup")
+    return canonicalTrait + "_" + owner + "_" + method;
+  return "__toka_trait_" + exactSymbolEncoding(trait->DefinitionId) +
+         "_" + owner + "_" + method;
 }
 
 void Sema::registerImpl(ImplDecl *Impl) {
@@ -5290,6 +5312,7 @@ void Sema::registerImpl(ImplDecl *Impl) {
   std::map<std::string, std::shared_ptr<toka::Type>> associatedTypeSubstitutions =
       registerAssociatedTypes(Impl, traitDecl, resolvedTypeName);
   AssociatedTypeSubstitutionCache[Impl] = associatedTypeSubstitutions;
+  specializeTraitDefaults(Impl, traitDecl, resolvedSelfType, associatedTypeSubstitutions);
 
   // [New] Resolve 'Self' in Method Signatures for External Callers
   // We must replace 'Self' with the concrete (or generic) TypeName
@@ -5355,10 +5378,8 @@ void Sema::registerImpl(ImplDecl *Impl) {
     const bool isDropHook = getTraitFamilyName(canonicalTrait) == "Encap" &&
                             Method->Name == "drop";
     if (!Method->IsClosureInvoke) {
-      Method->CodegenName =
-          Impl->TraitName.empty()
-              ? methodOwnerName + "_" + Method->Name
-              : canonicalTrait + "_" + methodOwnerName + "_" + Method->Name;
+      Method->CodegenName = implMethodSymbol(traitDecl, canonicalTrait,
+                                             methodOwnerName, Method->Name);
     }
     if (!isDropHook) {
       MethodMap[resolvedTypeName][Method->Name] = Method->ReturnType;
@@ -5872,10 +5893,8 @@ void Sema::declareImpl(ImplDecl *Impl) {
     const bool isDropHook = getTraitFamilyName(canonicalTrait) == "Encap" &&
                             Method->Name == "drop";
     if (!Method->IsClosureInvoke) {
-      Method->CodegenName =
-          Impl->TraitName.empty()
-              ? methodOwnerName + "_" + Method->Name
-              : canonicalTrait + "_" + methodOwnerName + "_" + Method->Name;
+      Method->CodegenName = implMethodSymbol(traitDecl, canonicalTrait,
+                                             methodOwnerName, Method->Name);
     }
     if (!isDropHook) {
       MethodMap[resolvedTypeName][Method->Name] = Method->ReturnType;

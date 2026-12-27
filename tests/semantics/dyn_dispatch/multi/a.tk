@@ -1,0 +1,10 @@
+pub trait @Measure {
+    type Item
+    pub fn first(self) -> Item
+    pub fn tag(self) -> i32 { return 7 }
+}
+pub shape Meter(pub n:i32)
+impl Meter@Measure {
+    type Item = i32
+    pub fn first(self) -> Item { return self.n }
+}

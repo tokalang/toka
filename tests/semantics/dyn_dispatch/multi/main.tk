@@ -1,0 +1,3 @@
+import first::{both}
+import second::{other}
+fn main() -> i32 { return both() + other() - 86 }

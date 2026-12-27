@@ -212,7 +212,7 @@ alias NestedSpecific = dyn @First<Input = fn(u8)->(part: Holder<u8>@Source::Valu
   CHECK(Type::fromSyntax(Parser::parseCanonicalType("dyn fn(i32)->i32"))->isDynFn());
   CHECK(!DiagnosticEngine::hasErrors());
   // Check a real call, the selected slot and the substituted signature.
-  // Lowering remains gated separately until the ABI is available.
+  // Forwarding preserves the pair without selecting a concrete implementation.
   DiagnosticEngine::reset();
   auto calls = parse("calls.tk", "client", "calls", R"(
 trait @Read {
@@ -247,8 +247,8 @@ fn relay(r#: View) -> u8 { return consume(r#) }
   const auto &forward = call->DynArguments.at(0);
   CHECK(forward.Forwarded && forward.Writable && !forward.Implementation);
   CHECK(forward.Path.RootName == "r" && forward.Path.RootID);
-  CHECK(!dispatch.validateDynLoweringAvailability());
-  CHECK(DiagnosticEngine::records().back().Code == "E0617");
+  CHECK(dispatch.validateDynLoweringAvailability());
+  CHECK(!DiagnosticEngine::hasErrors());
   const std::string read = R"(
 trait @Read {
     type Item

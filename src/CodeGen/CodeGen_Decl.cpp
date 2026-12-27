@@ -32,27 +32,6 @@ extern bool verboseMode;
 
 namespace toka {
 
-static std::string getTraitFamilyNameForCodeGen(std::string traitName) {
-  if (!traitName.empty() && traitName[0] == '@') {
-    traitName = traitName.substr(1);
-  }
-
-  int balance = 0;
-  for (size_t i = 0; i < traitName.size(); ++i) {
-    char c = traitName[i];
-    if (c == '<' && balance == 0) {
-      return traitName.substr(0, i);
-    }
-    if (c == '<' || c == '(' || c == '[') {
-      balance++;
-    } else if (c == '>' || c == ')' || c == ']') {
-      if (balance > 0)
-        balance--;
-    }
-  }
-  return traitName;
-}
-
 static bool isCoreRuntimePanicFallback(const Module *module,
                                        const FunctionDecl *func) {
   if (!func || func->Name != "__toka_panic_handler") {
@@ -161,6 +140,111 @@ static bool isOwnedUniqueReceiverRvalue(const Expr *expr) {
          dynamic_cast<const AllocExpr *>(expr);
 }
 
+static bool usesVoidResultABI(const FunctionDecl *func) {
+  const auto kind = func->ReturnContract.ResultKind;
+  return kind == ReturnResultKind::Unit || kind == ReturnResultKind::AbiVoid ||
+         kind == ReturnResultKind::Never;
+}
+
+bool CodeGen::usesStructReturn(const FunctionDecl *func,
+                               const std::shared_ptr<Type> &result) {
+  return !usesVoidResultABI(func) && shouldReturnSRet(result) &&
+         func->Effect != EffectKind::Async;
+}
+
+llvm::FunctionType *CodeGen::lowerFunctionType(
+    const FunctionDecl *func, const std::string &funcName,
+    const std::shared_ptr<Type> &retTypeObj, bool isSRet) {
+  std::vector<llvm::Type *> argTypes;
+  for (const auto &arg : func->Args) {
+    std::shared_ptr<Type> typeObj;
+    if (arg.ResolvedType) {
+      typeObj = arg.ResolvedType;
+    } else {
+      // CodeGen normally receives Sema-populated types.  Retain a direct
+      // TypeSyntax fallback for synthetic declarations that bypass Sema;
+      // do not reparse source spelling here.
+      typeObj = lowerTypeSyntax(arg.TypeSyntax, arg.Type);
+    }
+
+    // Determine LLVM Type
+    llvm::Type *t = getLLVMType(typeObj);
+    if (!t) {
+      error(func, DiagID::ERR_CODEGEN_UNRESOLVED_ARGUMENT_TYPE_FOR_IN_FUNCTI, arg.Name, funcName);
+      return nullptr;
+    }
+
+    // [Restored Logic] Implicit Capture (ABI)
+    // Structs, Arrays, and Mutable bindings are passed by pointer (Implicit
+    // Reference) unless they are already explicit pointers/references.
+    // SharedPtr and UniquePtr are already pointers (or struct wrappers acting
+    // as pointers), so checks below mostly separate them.
+
+    bool isAggregate = t->isStructTy() || t->isArrayTy();
+    // Note: SharedPtr is a struct {T*, i32*}, but we handle Shared explicitly
+    // in AST logic usually. However, old logic checked `!arg.IsReference`.
+    // New logic: `typeObj` already wraps Reference/Pointer if AST had them.
+    // So if `typeObj` is ALREADY a Pointer/Reference/Unique/Shared, `t` is a
+    // pointer (or {ptr,ptr}). We only want to capture if it is a DIRECT value
+    // (Primitive, Shape, Array, enum payload) that needs to be passed by ptr.
+
+    bool isDirectValue = !typeObj->isPointer() && !typeObj->isReference();
+    // isPointer() covers Raw, Unique, Shared, Reference in Type.h?
+    // Checking Type.h: isPointer() covers Raw, Unique, Shared, Reference.
+
+    // [Fix] Enable Capture for Unique Pointers
+    bool needsCapture =
+        (isDirectValue && (isAggregate || arg.IsValueMutable)) ||
+        arg.IsRebindable || (arg.IsUnique && !arg.IsCeded) || arg.IsShared;
+
+    // An init formal is an explicit out-place ABI: it aliases caller-owned
+    // storage even for scalars, and never transfers cleanup ownership.
+    if (arg.IsInit)
+      needsCapture = true;
+
+    // [NEW] Lifetime Union: Force capture if param is a dependency
+    for (const auto &dep : func->LifeDependencies) {
+      if (dep == arg.Name && isDirectValue) {
+        needsCapture = true;
+        break;
+      }
+    }
+
+    // [ABI Fix] Shared Pointers must be passed by Single Pointer (Reference
+    // to Handle) to avoid ABI dissecting the struct {ptr, ptr} across
+    // registers.
+    if (typeObj->isSharedPtr() || arg.IsShared) {
+      needsCapture = true;
+    }
+
+    if (needsCapture) {
+      t = llvm::PointerType::getUnqual(m_Context);
+    }
+
+    if (t)
+      argTypes.push_back(t);
+  }
+
+  llvm::Type *retType = usesVoidResultABI(func)
+                             ? llvm::Type::getVoidTy(m_Context)
+                             : getLLVMType(retTypeObj);
+  if (!retType) {
+    error(func, DiagID::ERR_CODEGEN_UNRESOLVED_RETURN_TYPE_FOR_FUNCTION, funcName);
+    return nullptr;
+  }
+
+  if (func->Effect == EffectKind::Async) {
+    retType = llvm::PointerType::getUnqual(m_Context);
+  }
+
+  llvm::Type *actualRetTy = isSRet ? llvm::Type::getVoidTy(m_Context) : retType;
+  if (isSRet) {
+    argTypes.insert(argTypes.begin(), llvm::PointerType::getUnqual(m_Context));
+  }
+
+  return llvm::FunctionType::get(actualRetTy, argTypes, false);
+}
+
 llvm::Function *CodeGen::genFunction(const FunctionDecl *func,
                                      const std::string &overrideName,
                                      bool declOnly) {
@@ -259,102 +343,11 @@ llvm::Function *CodeGen::genFunction(const FunctionDecl *func,
     retTypeObj = lowerTypeSyntax(func->ReturnTypeSyntax, func->ReturnType);
   }
   const ReturnResultKind resultKind = func->ReturnContract.ResultKind;
-  const bool usesVoidResultABI =
-      resultKind == ReturnResultKind::Unit ||
-      resultKind == ReturnResultKind::AbiVoid ||
-      resultKind == ReturnResultKind::Never;
-  bool isSRet = !usesVoidResultABI && shouldReturnSRet(retTypeObj) &&
-                func->Effect != EffectKind::Async;
-
+  bool isSRet = usesStructReturn(func, retTypeObj);
   if (!f) {
-    std::vector<llvm::Type *> argTypes;
-    for (const auto &arg : func->Args) {
-      std::shared_ptr<Type> typeObj;
-      if (arg.ResolvedType) {
-        typeObj = arg.ResolvedType;
-      } else {
-        // CodeGen normally receives Sema-populated types.  Retain a direct
-        // TypeSyntax fallback for synthetic declarations that bypass Sema;
-        // do not reparse source spelling here.
-        typeObj = lowerTypeSyntax(arg.TypeSyntax, arg.Type);
-      }
-
-      // Determine LLVM Type
-      llvm::Type *t = getLLVMType(typeObj);
-      if (!t) {
-        error(func, DiagID::ERR_CODEGEN_UNRESOLVED_ARGUMENT_TYPE_FOR_IN_FUNCTI, arg.Name, funcName);
-        return nullptr;
-      }
-
-      // [Restored Logic] Implicit Capture (ABI)
-      // Structs, Arrays, and Mutable bindings are passed by pointer (Implicit
-      // Reference) unless they are already explicit pointers/references.
-      // SharedPtr and UniquePtr are already pointers (or struct wrappers acting
-      // as pointers), so checks below mostly separate them.
-
-      bool isAggregate = t->isStructTy() || t->isArrayTy();
-      // Note: SharedPtr is a struct {T*, i32*}, but we handle Shared explicitly
-      // in AST logic usually. However, old logic checked `!arg.IsReference`.
-      // New logic: `typeObj` already wraps Reference/Pointer if AST had them.
-      // So if `typeObj` is ALREADY a Pointer/Reference/Unique/Shared, `t` is a
-      // pointer (or {ptr,ptr}). We only want to capture if it is a DIRECT value
-      // (Primitive, Shape, Array, enum payload) that needs to be passed by ptr.
-
-      bool isDirectValue = !typeObj->isPointer() && !typeObj->isReference();
-      // isPointer() covers Raw, Unique, Shared, Reference in Type.h?
-      // Checking Type.h: isPointer() covers Raw, Unique, Shared, Reference.
-
-      // [Fix] Enable Capture for Unique Pointers
-      bool needsCapture =
-          (isDirectValue && (isAggregate || arg.IsValueMutable)) ||
-          arg.IsRebindable || (arg.IsUnique && !arg.IsCeded) || arg.IsShared;
-
-      // An init formal is an explicit out-place ABI: it aliases caller-owned
-      // storage even for scalars, and never transfers cleanup ownership.
-      if (arg.IsInit)
-        needsCapture = true;
-
-      // [NEW] Lifetime Union: Force capture if param is a dependency
-      for (const auto &dep : func->LifeDependencies) {
-        if (dep == arg.Name && isDirectValue) {
-          needsCapture = true;
-          break;
-        }
-      }
-
-      // [ABI Fix] Shared Pointers must be passed by Single Pointer (Reference
-      // to Handle) to avoid ABI dissecting the struct {ptr, ptr} across
-      // registers.
-      if (typeObj->isSharedPtr() || arg.IsShared) {
-        needsCapture = true;
-      }
-
-      if (needsCapture) {
-        t = llvm::PointerType::getUnqual(m_Context);
-      }
-
-      if (t)
-        argTypes.push_back(t);
-    }
-
-    llvm::Type *retType = usesVoidResultABI
-                               ? llvm::Type::getVoidTy(m_Context)
-                               : getLLVMType(retTypeObj);
-    if (!retType) {
-      error(func, DiagID::ERR_CODEGEN_UNRESOLVED_RETURN_TYPE_FOR_FUNCTION, funcName);
+    auto *ft = lowerFunctionType(func, funcName, retTypeObj, isSRet);
+    if (!ft)
       return nullptr;
-    }
-
-    if (func->Effect == EffectKind::Async) {
-      retType = llvm::PointerType::getUnqual(m_Context);
-    }
-
-    llvm::Type *actualRetTy = isSRet ? llvm::Type::getVoidTy(m_Context) : retType;
-    if (isSRet) {
-      argTypes.insert(argTypes.begin(), llvm::PointerType::getUnqual(m_Context));
-    }
-
-    llvm::FunctionType *ft = llvm::FunctionType::get(actualRetTy, argTypes, false);
     f = llvm::Function::Create(ft, llvm::Function::ExternalLinkage, funcName,
                                m_Module.get());
     if (isSRet) {
@@ -2685,133 +2678,225 @@ void CodeGen::genShape(const ShapeDecl *sh) {
   }
 }
 
-void toka::CodeGen::genImpl(const toka::ImplDecl *decl, bool declOnly, bool emitLocalBodies) {
-  if (!decl->GenericParams.empty()) {
-    return;
-  }
-
-  // [NEW] Skip Impls for template shapes (they won't have LLVM types)
-  if (!resolveType(decl->TypeName, false)) {
-    return;
-  }
-
-  const std::string ownerTypeName =
-      decl->ResolvedOwner
-          ? (decl->ResolvedOwner->CodegenName.empty()
-                 ? decl->ResolvedOwner->Name
-                 : decl->ResolvedOwner->CodegenName)
-          : decl->TypeName;
-  const std::string ownerLinkName =
-      decl->ResolvedOwner &&
-              decl->ResolvedOwner->OwnerLinkName.rfind("__toka_owner_", 0) == 0
-          ? decl->ResolvedOwner->OwnerLinkName
-          : ownerTypeName;
-  m_CurrentSelfType = ownerTypeName;
-  std::set<std::string> implementedMethods;
-
-  // Methods defined in Impl block
-  for (const auto &method : decl->Methods) {
-    std::string mangledName;
-    if (!method->CodegenName.empty()) {
-      mangledName = method->CodegenName;
-    } else if (!decl->TraitName.empty()) {
-      mangledName = decl->TraitName + "_" + ownerLinkName + "_" + method->Name;
-    } else {
-      mangledName = ownerLinkName + "_" + method->Name;
+bool CodeGen::lowerMethodArguments(const MethodCallExpr *expr, const FunctionDecl *fd,
+                                   llvm::FunctionType *abi, bool isStatic, bool isSRet,
+                                   std::vector<llvm::Value *> &args) {
+  for (size_t i = 0; i < expr->Args.size(); ++i) {
+    if (auto plan = expr->DynArguments.find(i); plan != expr->DynArguments.end()) {
+      auto *argument = packDynArgument(plan->second, expr->Args[i].get());
+      if (!argument)
+        return false;
+      args.push_back(argument);
+      continue;
     }
-    genFunction(method.get(), mangledName,
-                declOnly && !(emitLocalBodies && method->InterfaceLocalBody));
-    implementedMethods.insert(method->Name);
-  }
-
-  // @Encap policies and @Copy markers never participate in a trait vtable.
-  if (!decl->TraitName.empty() &&
-      getTraitFamilyNameForCodeGen(decl->TraitName) != "Encap" &&
-      getTraitFamilyNameForCodeGen(decl->TraitName) != "Copy") {
-    const TraitDecl *trait = nullptr;
-    std::string traitLookupName = getTraitFamilyNameForCodeGen(decl->TraitName);
-    if (m_Traits.count(traitLookupName)) {
-      trait = m_Traits[traitLookupName];
+    const auto *cededArg =
+        dynamic_cast<const CedeExpr *>(expr->Args[i].get());
+    const auto *unaryArg =
+        dynamic_cast<const UnaryExpr *>(expr->Args[i].get());
+    const Expr *source = cededArg ? cededArg->Value.get()
+                                  : ((unaryArg && unaryArg->Op == TokenType::Ampersand) ? unaryArg->RHS.get() : nullptr);
+    while (auto *cast = dynamic_cast<const CastExpr *>(source))
+      source = cast->Expression.get();
+    bool isCaptured = false;
+    bool capturesConcretePayloadView = false;
+    size_t targetArgIdx = isStatic ? i : (i + 1);
+    size_t llvmArgIdx = targetArgIdx + (isSRet ? 1 : 0);
+    if (fd && targetArgIdx < fd->Args.size() &&
+        fd->Args[targetArgIdx].IsCeded &&
+        !hasValidatedCallTransferElaboration(expr->Args[i].get()) &&
+        isCallTransferSourcePlace(expr->Args[i].get()) &&
+        typeCarriesCleanupLiability(expr->Args[i]->ResolvedType)) {
+      error(expr->Args[i].get(),
+            DiagID::ERR_CODEGEN_MISSING_CALL_TRANSFER_ELABORATION,
+            std::to_string(i + 1), expr->Method);
+      return false;
     }
+    // Arg i maps to fd->Args[targetArgIdx]
+    if (fd && targetArgIdx < fd->Args.size()) {
+      const auto &arg = fd->Args[targetArgIdx];
+      bool argIsPointerLike = arg.IsRawPointer || arg.IsReference ||
+                              arg.IsUnique || arg.IsShared;
+      if (arg.ResolvedType) {
+        argIsPointerLike = argIsPointerLike || arg.ResolvedType->isPointer() ||
+                           arg.ResolvedType->isReference();
+      }
+      const bool consumesUnique =
+          arg.IsCeded &&
+          (arg.IsUnique ||
+           (arg.ResolvedType && arg.ResolvedType->isUniquePtr()));
 
-    if (trait) {
-      for (const auto &method : trait->Methods) {
-        if (implementedMethods.count(method->Name))
-          continue;
-
-        if (method->Body) {
-          // Generate default implementation
-          std::string mangledName =
-              decl->TraitName + "_" + ownerLinkName + "_" + method->Name;
-          genFunction(method.get(), mangledName, declOnly);
-        } else {
-
-          error(decl, DiagID::ERR_CODEGEN_MISSING_IMPLEMENTATION_FOR_METHOD_OF_T, method->Name, decl->TraitName);
+      // [NEW] Lifetime dependencies check
+      for (const auto &dep : fd->LifeDependencies) {
+        if (dep == arg.Name && !argIsPointerLike) {
+          isCaptured = true;
+          break;
         }
       }
-    } else {
-      error(decl, DiagID::ERR_CODEGEN_TRAIT_NOT_FOUND, decl->TraitName);
+
+      // Capture by Struct/Array value types, or explicit Mutable Value types
+      if (!isCaptured && !arg.IsRawPointer && !arg.IsReference &&
+          !consumesUnique) {
+        if (arg.IsValueMutable) {
+          isCaptured = true;
+        } else {
+          llvm::Type *logicalTy = arg.ResolvedType
+              ? getLLVMType(arg.ResolvedType)
+              : resolveType(arg.Type, false);
+          if (logicalTy && (logicalTy->isStructTy() || logicalTy->isArrayTy()))
+            isCaptured = true;
+        }
+      }
+
+      // [Fix] Unique/Shared/Rebindable/Reference Pointers MUST be passed by Reference (Capture)
+      if (arg.IsReference || (arg.IsUnique && !consumesUnique) ||
+          arg.IsShared || arg.IsRebindable) {
+        isCaptured = true;
+      }
+      capturesConcretePayloadView =
+          isCaptured && !arg.IsInit && !arg.IsAbstractWholeValue &&
+          !arg.IsRawPointer && !arg.IsReference && !arg.IsUnique &&
+          !arg.IsShared && arg.ResolvedType &&
+          !arg.ResolvedType->isPointer() &&
+          expr->Args[i]->ResolvedType &&
+          !expr->Args[i]->ResolvedType->isPointer() &&
+          !expr->Args[i]->IsAbstractWholeValue;
     }
 
-    // Generate VTable
-    if (trait && !declOnly) {
-      std::vector<llvm::Constant *> vtableMethods;
-      llvm::Type *voidPtrTy =
-      llvm::PointerType::getUnqual(m_Context);
-      for (const auto &method : trait->Methods) {
-        std::string implFuncName;
-        for (const auto &implemented : decl->Methods) {
-          if (implemented->Name == method->Name &&
-              !implemented->CodegenName.empty()) {
-            implFuncName = implemented->CodegenName;
-            break;
+    llvm::Value *argVal = nullptr;
+    if (isCaptured) {
+      // A captured concrete payload uses its entity address. Explicit
+      // handle contracts keep their storage/identity address. In particular,
+      // a ceded local must not be materialized into an aggregate temporary:
+      // the callee receives the source storage and the caller's drop
+      // obligation is discharged below.
+      if (capturesConcretePayloadView) {
+        if (const auto *payload =
+                concretePayloadCaptureVariable(expr->Args[i].get())) {
+          if (!payload->HasConstantValue) {
+            argVal = getEntityAddr(payload->codegenName());
+            if (!argVal) {
+              error(expr->Args[i].get(), DiagID::ERR_CODEGEN,
+                    "validated concrete payload has no source address");
+              return false;
+            }
           }
         }
-        if (implFuncName.empty())
-          implFuncName = decl->TraitName + "_" + ownerLinkName + "_" +
-                         method->Name;
-        llvm::Function *f = m_Module->getFunction(implFuncName);
-        if (f) {
-          vtableMethods.push_back(llvm::ConstantExpr::getBitCast(f, voidPtrTy));
-        } else {
-          vtableMethods.push_back(llvm::Constant::getNullValue(voidPtrTy));
+      }
+      if (!argVal && !capturesConcretePayloadView) {
+        if (auto *var = dynamic_cast<const VariableExpr *>(source)) {
+          const std::string baseName =
+              Type::stripMorphology(var->codegenName());
+          const auto symbol = m_Symbols.find(baseName);
+          if (symbol != m_Symbols.end() &&
+              (symbol->second.mode == AddressingMode::Reference ||
+               (symbol->second.mode == AddressingMode::Pointer &&
+                symbol->second.morphology == Morphology::None))) {
+            argVal = getEntityAddr(var->codegenName());
+          } else {
+            argVal = emitHandleAddr(var);
+          }
+        } else if (dynamic_cast<const MemberExpr *>(source) ||
+                   dynamic_cast<const ArrayIndexExpr *>(source)) {
+          argVal = genAddr(source);
         }
       }
+      if (!argVal)
+        argVal = genAddr(expr->Args[i].get());
+      if (!argVal) {
+        // R-Value fallback
+        llvm::Value *rval = genExpr(expr->Args[i].get()).load(m_Builder);
+        if (!rval)
+          return false;
 
-      llvm::ArrayType *arrTy =
-          llvm::ArrayType::get(voidPtrTy, vtableMethods.size());
-      llvm::Constant *init = llvm::ConstantArray::get(arrTy, vtableMethods);
-      std::string vtableName =
-          "_VTable_" + ownerLinkName + "_" + decl->TraitName;
-      llvm::GlobalVariable *vtableGV =
-          m_Module->getGlobalVariable(vtableName);
-      if (vtableGV && vtableGV->isDeclaration()) {
-        if (vtableGV->getValueType() == arrTy) {
-          vtableGV->setInitializer(init);
-          vtableGV->setConstant(true);
-        } else {
-          auto *replacement = new llvm::GlobalVariable(
-              *m_Module, arrTy, true, llvm::GlobalValue::ExternalLinkage, init,
-              vtableName + ".definition");
-          vtableGV->replaceAllUsesWith(replacement);
-          vtableGV->eraseFromParent();
-          replacement->setName(vtableName);
-          vtableGV = replacement;
+        // Don't double-alloc if already pointer?
+        // If expects mutable (Pointer) and we have Pointer R-value allow it?
+        // Usually IsMutable expects L-Value.
+        // For safety, store R-value in temp.
+        llvm::AllocaInst *tmp = createEntryBlockAlloca(rval->getType());
+        m_Builder.CreateStore(rval, tmp);
+        argVal = tmp;
+        const bool transfersOwnership =
+            fd && targetArgIdx < fd->Args.size() &&
+            fd->Args[targetArgIdx].IsCeded;
+        if (!transfersOwnership && expr->Args[i]->ResolvedType) {
+          registerFullExpressionTemporary(tmp,
+                                          expr->Args[i]->ResolvedType);
         }
-      } else if (!vtableGV) {
-        vtableGV = new llvm::GlobalVariable(
-            *m_Module, arrTy, true, llvm::GlobalValue::ExternalLinkage, init,
-            vtableName);
       }
-      vtableGV->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
-      llvm::Triple triple(m_Module->getTargetTriple());
-      if (triple.supportsCOMDAT()) {
-        vtableGV->setComdat(m_Module->getOrInsertComdat(vtableName));
+    } else {
+      argVal = genExpr(expr->Args[i].get()).load(m_Builder);
+
+      // Implicit By-Ref Fix for Method Arguments
+      if (argVal && abi->getNumParams() > llvmArgIdx) {
+        llvm::Type *paramTy = abi->getParamType(llvmArgIdx);
+        if (paramTy->isPointerTy() && argVal->getType()->isStructTy()) {
+          llvm::AllocaInst *tmp = createEntryBlockAlloca(
+              argVal->getType(), nullptr, "arg_byref_tmp");
+          m_Builder.CreateStore(argVal, tmp);
+          argVal = tmp;
+          const bool transfersOwnership =
+              fd && targetArgIdx < fd->Args.size() &&
+              fd->Args[targetArgIdx].IsCeded;
+          if (!transfersOwnership && expr->Args[i]->ResolvedType) {
+            registerFullExpressionTemporary(tmp,
+                                            expr->Args[i]->ResolvedType);
+          }
+        }
       }
     }
-  }
 
-  m_CurrentSelfType = "";
+    if (!argVal)
+      return false;
+
+    if (cededArg && isCaptured) {
+      if (auto *var = dynamic_cast<const VariableExpr *>(source))
+        suppressDropForMove(var->Name);
+      else if (auto *member = dynamic_cast<const MemberExpr *>(source))
+        suppressDropForPartialMove(member);
+      else if (auto *index = dynamic_cast<const ArrayIndexExpr *>(source))
+        suppressDropForPartialMove(index);
+    }
+
+    // [NEW] Fat Pointer Synthesis for Strings in Method Calls
+    // Method argument types might not be found in local m_Functions if defined in another module.
+    // However, Sema updates the argument's ResolvedType to the expected shape (e.g. str) if it allowed an implicit cast!
+    if (expr->Args[i]->ResolvedType && expr->Args[i]->ResolvedType->isShape()) {
+        auto shpArg = std::static_pointer_cast<toka::ShapeType>(expr->Args[i]->ResolvedType);
+        if (shpArg->Name == "str") {
+            auto *strExpr = dynamic_cast<const StringExpr *>(expr->Args[i].get());
+            if (strExpr) {
+                // We must synthesize { i8*, i64 } for literal
+                size_t literalLen = strExpr->Value.size();
+                llvm::StructType *viewStrTy = m_StructTypes["str"];
+                if (viewStrTy) {
+                    llvm::Value *alloca = createEntryBlockAlloca(viewStrTy, nullptr, "str_synth");
+                    llvm::Value *bufPtr = m_Builder.CreateStructGEP(viewStrTy, alloca, 0, "buf_ptr");
+                    llvm::Value *lenPtr = m_Builder.CreateStructGEP(viewStrTy, alloca, 1, "len_ptr");
+                    // We must generate the raw i8* pointer directly
+                    llvm::Value *rawStr = genExpr(expr->Args[i].get()).load(m_Builder);
+                    m_Builder.CreateStore(rawStr, bufPtr);
+                    m_Builder.CreateStore(llvm::ConstantInt::get(getIntPtrTy(), literalLen), lenPtr);
+                    if (isCaptured) {
+                        argVal = alloca;
+                    } else {
+                        argVal = m_Builder.CreateLoad(viewStrTy, alloca);
+                    }
+                }
+            } else if (argVal->getType()->isPointerTy() && !argVal->getType()->isStructTy()) {
+                 // Wait, opaque pointers are just PTR. If we reached here but it wasn't a StringExpr.
+                 // We don't abort unless we are SURE it was a naked CString.
+            }
+        }
+    }
+    if (llvmArgIdx < abi->getNumParams() && argVal->getType()->isIntegerTy() &&
+        abi->getParamType(llvmArgIdx)->isIntegerTy()) {
+      auto sourceType = std::dynamic_pointer_cast<PrimitiveType>(expr->Args[i]->ResolvedType);
+      argVal = m_Builder.CreateIntCast(argVal, abi->getParamType(llvmArgIdx),
+                                        sourceType && sourceType->isSignedInteger());
+    }
+    args.push_back(argVal);
+  }
+  return true;
 }
 
 PhysEntity toka::CodeGen::genMethodCall(const toka::MethodCallExpr *expr) {
@@ -2968,150 +3053,8 @@ PhysEntity toka::CodeGen::genMethodCall(const toka::MethodCallExpr *expr) {
   if (!objVal)
     return nullptr;
 
-  // --- Dynamic Dispatch (dyn @Trait) ---
-  std::string dynamicTypeName = "";
-  if (auto *ve = dynamic_cast<const VariableExpr *>(expr->Object.get())) {
-    std::string varName = Type::stripMorphology(ve->Name);
-    // [Fix] Use Symbol Table typeName instead of legacy m_ValueTypeNames
-    if (m_Symbols.count(varName)) {
-      std::string vType = m_Symbols[varName].typeName;
-      // vType is e.g. *Data or Data
-      if (!vType.empty()) {
-        if (vType[0] == '*' || vType[0] == '?') {
-          dynamicTypeName = vType.substr(1); // Peel pointer
-        } else {
-          dynamicTypeName = vType; // Already base type (e.g. "Data")
-        }
-      }
-    }
-  }
-
-  if (!dynamicTypeName.empty()) {
-    std::string traitName = "";
-    if (dynamicTypeName.find("dyn @") == 0)
-      traitName = dynamicTypeName.substr(5);
-    else if (dynamicTypeName.find("dyn@") == 0)
-      traitName = dynamicTypeName.substr(4);
-
-    if (!traitName.empty() && m_Traits.count(traitName)) {
-      const TraitDecl *trait = m_Traits[traitName];
-      int methodIdx = -1;
-      const FunctionDecl *methodDecl = nullptr;
-
-      for (size_t i = 0; i < trait->Methods.size(); ++i) {
-        if (trait->Methods[i]->Name == expr->Method) {
-          methodIdx = i;
-          methodDecl = trait->Methods[i].get();
-          break;
-        }
-      }
-
-      if (methodIdx != -1) {
-        // 1. Extract Data and VTable
-        llvm::Value *dataPtr =
-            m_Builder.CreateExtractValue(objVal, 0, "dyn_data");
-        llvm::Value *vtablePtr =
-            m_Builder.CreateExtractValue(objVal, 1, "dyn_vtable");
-
-        // 2. Load Function Pointer from VTable
-        llvm::Type *voidPtrTy =
-            llvm::PointerType::getUnqual(m_Context);
-        llvm::Type *vtableArrayTy =
-            llvm::PointerType::getUnqual(m_Context); // i8**
-
-        llvm::Value *vtableArray =
-            m_Builder.CreateBitCast(vtablePtr, vtableArrayTy);
-        llvm::Value *funcPtrAddr =
-            m_Builder.CreateConstGEP1_32(voidPtrTy, vtableArray, methodIdx);
-        llvm::Value *voidFuncPtr = m_Builder.CreateLoad(voidPtrTy, funcPtrAddr);
-
-        // 3. Prepare Arguments
-        std::vector<llvm::Value *> args;
-        std::vector<llvm::Type *> argTypes;
-
-        // Self (dataPtr)
-        args.push_back(dataPtr); // i8* passed to opaque ptr
-        argTypes.push_back(llvm::PointerType::getUnqual(m_Context));
-
-        for (size_t index = 0; index < expr->Args.size(); ++index) {
-          const auto &arg = expr->Args[index];
-          const FunctionDecl::Arg *formal =
-              methodDecl && index + 1 < methodDecl->Args.size()
-                  ? &methodDecl->Args[index + 1]
-                  : nullptr;
-          if (formal && formal->IsCeded &&
-              !hasValidatedCallTransferElaboration(arg.get()) &&
-              isCallTransferSourcePlace(arg.get()) &&
-              typeCarriesCleanupLiability(arg->ResolvedType)) {
-            error(arg.get(),
-                  DiagID::ERR_CODEGEN_MISSING_CALL_TRANSFER_ELABORATION,
-                  std::to_string(index + 1), expr->Method);
-            return nullptr;
-          }
-          llvm::Value *av = genExpr(arg.get()).load(m_Builder);
-          if (!av)
-            return nullptr;
-          auto formalType =
-              formal
-                  ? (formal->ResolvedType
-                         ? formal->ResolvedType
-                         : lowerTypeSyntax(formal->TypeSyntax, formal->Type))
-                  : nullptr;
-          llvm::Type *logicalType = formalType ? getLLVMType(formalType) : nullptr;
-          const bool aggregateCapture =
-              formal && logicalType &&
-              (logicalType->isStructTy() || logicalType->isArrayTy()) &&
-              !formal->IsRawPointer && !formal->IsReference &&
-              !formal->IsUnique && !formal->IsShared;
-          if (aggregateCapture) {
-            llvm::Value *address = nullptr;
-            if (!formal->IsCeded)
-              address = genAddr(arg.get());
-            if (!address) {
-              auto *temporary = createEntryBlockAlloca(
-                  av->getType(), nullptr, "dyn.arg.tmp");
-              m_Builder.CreateStore(av, temporary);
-              address = temporary;
-              if (!formal->IsCeded && arg->ResolvedType)
-                registerFullExpressionTemporary(temporary, arg->ResolvedType);
-            }
-            av = address;
-          }
-          args.push_back(av);
-          argTypes.push_back(av->getType());
-        }
-
-        bool isSRet = expr->ResolvedType && shouldReturnSRet(expr->ResolvedType);
-        llvm::Value *sretAlloc = nullptr;
-        if (isSRet) {
-            llvm::Type *retLLVMTy = getLLVMType(expr->ResolvedType);
-            sretAlloc = createEntryBlockAlloca(retLLVMTy, nullptr, "sret.tmp");
-            args.insert(args.begin(), sretAlloc);
-            argTypes.insert(argTypes.begin(), llvm::PointerType::getUnqual(m_Context));
-        }
-
-        // 4. Determine Return Type
-        llvm::Type *retTy = isSRet ? llvm::Type::getVoidTy(m_Context) : resolveType(methodDecl->ReturnType, false);
-        llvm::FunctionType *ft =
-            llvm::FunctionType::get(retTy, argTypes, false);
-
-        // 5. Call
-        llvm::CallInst *ci = m_Builder.CreateCall(ft, voidFuncPtr, args);
-        if (isSRet) {
-            ci->addParamAttr(0, llvm::Attribute::get(m_Context, llvm::Attribute::StructRet, getLLVMType(expr->ResolvedType)));
-            return PhysEntity(sretAlloc, expr->ResolvedType->getSoulName(), getLLVMType(expr->ResolvedType), true);
-        }
-        if (expr->ResolvedType && expr->ResolvedType->isUnit() &&
-            ci->getType()->isVoidTy()) {
-          llvm::Type *unitTy = getLLVMType(expr->ResolvedType);
-          return PhysEntity(llvm::Constant::getNullValue(unitTy),
-                            expr->ResolvedType->toString(), unitTy, false);
-        }
-        return ci;
-      }
-    }
-  }
-  // --- End Dynamic Dispatch ---
+  if (expr->DynDispatch)
+    return genDynMethodCall(expr, objVal);
 
   llvm::Type *ty = objVal->getType();
   llvm::Type *structTy = nullptr;
@@ -3344,212 +3287,9 @@ PhysEntity toka::CodeGen::genMethodCall(const toka::MethodCallExpr *expr) {
     args.push_back(finalObjVal);
   }
 
-  // 2. Handle Arguments
-  for (size_t i = 0; i < expr->Args.size(); ++i) {
-    const auto *cededArg =
-        dynamic_cast<const CedeExpr *>(expr->Args[i].get());
-    const auto *unaryArg =
-        dynamic_cast<const UnaryExpr *>(expr->Args[i].get());
-    const Expr *source = cededArg ? cededArg->Value.get()
-                                  : ((unaryArg && unaryArg->Op == TokenType::Ampersand) ? unaryArg->RHS.get() : nullptr);
-    while (auto *cast = dynamic_cast<const CastExpr *>(source))
-      source = cast->Expression.get();
-    bool isCaptured = false;
-    bool capturesConcretePayloadView = false;
-    size_t targetArgIdx = isStatic ? i : (i + 1);
-    size_t llvmArgIdx = targetArgIdx + (isSRet ? 1 : 0);
-    if (fd && targetArgIdx < fd->Args.size() &&
-        fd->Args[targetArgIdx].IsCeded &&
-        !hasValidatedCallTransferElaboration(expr->Args[i].get()) &&
-        isCallTransferSourcePlace(expr->Args[i].get()) &&
-        typeCarriesCleanupLiability(expr->Args[i]->ResolvedType)) {
-      error(expr->Args[i].get(),
-            DiagID::ERR_CODEGEN_MISSING_CALL_TRANSFER_ELABORATION,
-            std::to_string(i + 1), expr->Method);
-      return nullptr;
-    }
-    // Arg i maps to fd->Args[targetArgIdx]
-    if (fd && targetArgIdx < fd->Args.size()) {
-      const auto &arg = fd->Args[targetArgIdx];
-      bool argIsPointerLike = arg.IsRawPointer || arg.IsReference ||
-                              arg.IsUnique || arg.IsShared;
-      if (arg.ResolvedType) {
-        argIsPointerLike = argIsPointerLike || arg.ResolvedType->isPointer() ||
-                           arg.ResolvedType->isReference();
-      }
-      const bool consumesUnique =
-          arg.IsCeded &&
-          (arg.IsUnique ||
-           (arg.ResolvedType && arg.ResolvedType->isUniquePtr()));
-
-      // [NEW] Lifetime dependencies check
-      for (const auto &dep : fd->LifeDependencies) {
-        if (dep == arg.Name && !argIsPointerLike) {
-          isCaptured = true;
-          break;
-        }
-      }
-
-      // Capture by Struct/Array value types, or explicit Mutable Value types
-      if (!isCaptured && !arg.IsRawPointer && !arg.IsReference &&
-          !consumesUnique) {
-        if (arg.IsValueMutable) {
-          isCaptured = true;
-        } else {
-          llvm::Type *logicalTy = arg.ResolvedType
-              ? getLLVMType(arg.ResolvedType)
-              : resolveType(arg.Type, false);
-          if (logicalTy && (logicalTy->isStructTy() || logicalTy->isArrayTy()))
-            isCaptured = true;
-        }
-      }
-
-      // [Fix] Unique/Shared/Rebindable/Reference Pointers MUST be passed by Reference (Capture)
-      if (arg.IsReference || (arg.IsUnique && !consumesUnique) ||
-          arg.IsShared || arg.IsRebindable) {
-        isCaptured = true;
-      }
-      capturesConcretePayloadView =
-          isCaptured && !arg.IsInit && !arg.IsAbstractWholeValue &&
-          !arg.IsRawPointer && !arg.IsReference && !arg.IsUnique &&
-          !arg.IsShared && arg.ResolvedType &&
-          !arg.ResolvedType->isPointer() &&
-          expr->Args[i]->ResolvedType &&
-          !expr->Args[i]->ResolvedType->isPointer() &&
-          !expr->Args[i]->IsAbstractWholeValue;
-    }
-
-    llvm::Value *argVal = nullptr;
-    if (isCaptured) {
-      // A captured concrete payload uses its entity address. Explicit
-      // handle contracts keep their storage/identity address. In particular,
-      // a ceded local must not be materialized into an aggregate temporary:
-      // the callee receives the source storage and the caller's drop
-      // obligation is discharged below.
-      if (capturesConcretePayloadView) {
-        if (const auto *payload =
-                concretePayloadCaptureVariable(expr->Args[i].get())) {
-          if (!payload->HasConstantValue) {
-            argVal = getEntityAddr(payload->codegenName());
-            if (!argVal) {
-              error(expr->Args[i].get(), DiagID::ERR_CODEGEN,
-                    "validated concrete payload has no source address");
-              return nullptr;
-            }
-          }
-        }
-      }
-      if (!argVal && !capturesConcretePayloadView) {
-        if (auto *var = dynamic_cast<const VariableExpr *>(source)) {
-          const std::string baseName =
-              Type::stripMorphology(var->codegenName());
-          const auto symbol = m_Symbols.find(baseName);
-          if (symbol != m_Symbols.end() &&
-              (symbol->second.mode == AddressingMode::Reference ||
-               (symbol->second.mode == AddressingMode::Pointer &&
-                symbol->second.morphology == Morphology::None))) {
-            argVal = getEntityAddr(var->codegenName());
-          } else {
-            argVal = emitHandleAddr(var);
-          }
-        } else if (dynamic_cast<const MemberExpr *>(source) ||
-                   dynamic_cast<const ArrayIndexExpr *>(source)) {
-          argVal = genAddr(source);
-        }
-      }
-      if (!argVal)
-        argVal = genAddr(expr->Args[i].get());
-      if (!argVal) {
-        // R-Value fallback
-        llvm::Value *rval = genExpr(expr->Args[i].get()).load(m_Builder);
-        if (!rval)
-          return nullptr;
-
-        // Don't double-alloc if already pointer?
-        // If expects mutable (Pointer) and we have Pointer R-value allow it?
-        // Usually IsMutable expects L-Value.
-        // For safety, store R-value in temp.
-        llvm::AllocaInst *tmp = createEntryBlockAlloca(rval->getType());
-        m_Builder.CreateStore(rval, tmp);
-        argVal = tmp;
-        const bool transfersOwnership =
-            fd && targetArgIdx < fd->Args.size() &&
-            fd->Args[targetArgIdx].IsCeded;
-        if (!transfersOwnership && expr->Args[i]->ResolvedType) {
-          registerFullExpressionTemporary(tmp,
-                                          expr->Args[i]->ResolvedType);
-        }
-      }
-    } else {
-      argVal = genExpr(expr->Args[i].get()).load(m_Builder);
-
-      // Implicit By-Ref Fix for Method Arguments
-      if (argVal && callee->arg_size() > llvmArgIdx) {
-        llvm::Type *paramTy = callee->getFunctionType()->getParamType(llvmArgIdx);
-        if (paramTy->isPointerTy() && argVal->getType()->isStructTy()) {
-          llvm::AllocaInst *tmp = createEntryBlockAlloca(
-              argVal->getType(), nullptr, "arg_byref_tmp");
-          m_Builder.CreateStore(argVal, tmp);
-          argVal = tmp;
-          const bool transfersOwnership =
-              fd && targetArgIdx < fd->Args.size() &&
-              fd->Args[targetArgIdx].IsCeded;
-          if (!transfersOwnership && expr->Args[i]->ResolvedType) {
-            registerFullExpressionTemporary(tmp,
-                                            expr->Args[i]->ResolvedType);
-          }
-        }
-      }
-    }
-
-    if (!argVal)
-      return nullptr;
-
-    if (cededArg && isCaptured) {
-      if (auto *var = dynamic_cast<const VariableExpr *>(source))
-        suppressDropForMove(var->Name);
-      else if (auto *member = dynamic_cast<const MemberExpr *>(source))
-        suppressDropForPartialMove(member);
-      else if (auto *index = dynamic_cast<const ArrayIndexExpr *>(source))
-        suppressDropForPartialMove(index);
-    }
-
-    // [NEW] Fat Pointer Synthesis for Strings in Method Calls
-    // Method argument types might not be found in local m_Functions if defined in another module.
-    // However, Sema updates the argument's ResolvedType to the expected shape (e.g. str) if it allowed an implicit cast!
-    if (expr->Args[i]->ResolvedType && expr->Args[i]->ResolvedType->isShape()) {
-        auto shpArg = std::static_pointer_cast<toka::ShapeType>(expr->Args[i]->ResolvedType);
-        if (shpArg->Name == "str") {
-            auto *strExpr = dynamic_cast<const StringExpr *>(expr->Args[i].get());
-            if (strExpr) {
-                // We must synthesize { i8*, i64 } for literal
-                size_t literalLen = strExpr->Value.size();
-                llvm::StructType *viewStrTy = m_StructTypes["str"];
-                if (viewStrTy) {
-                    llvm::Value *alloca = createEntryBlockAlloca(viewStrTy, nullptr, "str_synth");
-                    llvm::Value *bufPtr = m_Builder.CreateStructGEP(viewStrTy, alloca, 0, "buf_ptr");
-                    llvm::Value *lenPtr = m_Builder.CreateStructGEP(viewStrTy, alloca, 1, "len_ptr");
-                    // We must generate the raw i8* pointer directly
-                    llvm::Value *rawStr = genExpr(expr->Args[i].get()).load(m_Builder);
-                    m_Builder.CreateStore(rawStr, bufPtr);
-                    m_Builder.CreateStore(llvm::ConstantInt::get(getIntPtrTy(), literalLen), lenPtr);
-                    if (isCaptured) {
-                        argVal = alloca;
-                    } else {
-                        argVal = m_Builder.CreateLoad(viewStrTy, alloca);
-                    }
-                }
-            } else if (argVal->getType()->isPointerTy() && !argVal->getType()->isStructTy()) {
-                 // Wait, opaque pointers are just PTR. If we reached here but it wasn't a StringExpr.
-                 // We don't abort unless we are SURE it was a naked CString.
-            }
-        }
-    }
-    // Auto-cast for primitives
-    // ... (Existing cast logic could be added here if needed) ...
-
-    args.push_back(argVal);
-  }
+  if (!lowerMethodArguments(expr, fd, callee->getFunctionType(), isStatic,
+                            isSRet, args))
+    return nullptr;
 
   llvm::Value *sretAlloc = nullptr;
   if (isSRet) {
@@ -4050,9 +3790,7 @@ llvm::Type *CodeGen::getLLVMType(std::shared_ptr<Type> type) {
     return llvm::ArrayType::get(elemTy, arrType->Size);
   }
 
-  if (auto *dyn = dynamic_cast<const DynTraitType *>(type.get())) {
-    if (!dyn->Trait.Bindings.empty())
-      return nullptr;
+  if (type->typeKind == Type::DynTrait) {
     auto *ptr = llvm::PointerType::getUnqual(m_Context);
     return llvm::StructType::get(m_Context, {ptr, ptr});
   }

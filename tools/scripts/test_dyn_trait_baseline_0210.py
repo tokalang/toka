@@ -64,7 +64,7 @@ def run(case, cwd, *args, rc=0):
 def semantic_cases():
     fail = TESTS / "fail"
     binding = ["E0463", "E0617"]
-    yield "B1-complete", fail / "dyn_trait_associated_type_binding_syntax.tk", binding
+    yield "B1-complete", FIXTURES / "complete_binding.tk", binding
     yield "B1-missing", fail / "dyn_trait_associated_type.tk", ["E0617"]
     yield "B1-call", FIXTURES / "bound_call.tk", binding + ["E0617", "E04571"]
     yield "bound-return", FIXTURES / "bound_return.tk", binding

@@ -3,7 +3,7 @@ trait @Readable {
     pub fn read(self) -> Item
 }
 
-fn consume(item: dyn @Readable<Item = i32>) -> i32 {
+fn consume(item: dyn @Readable<Item = _>) -> i32 {
     return 0
 }
 

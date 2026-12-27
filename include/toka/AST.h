@@ -1250,6 +1250,11 @@ class ShapeDecl;
 class ImplDecl;
 
 // Call-site facts. A forwarded view has no statically selected implementation.
+struct DynSlotPlan {
+  const FunctionDecl *Implementation = nullptr;
+  std::shared_ptr<FunctionDecl> Signature;
+};
+
 struct DynArgumentPlan {
   std::shared_ptr<const DynTraitType> Target;
   std::shared_ptr<const Type> Source;
@@ -1257,6 +1262,8 @@ struct DynArgumentPlan {
   AccessPath Path;
   bool Forwarded = false;
   bool Writable = false;
+  std::string OwnerIdentity;
+  std::vector<DynSlotPlan> Slots;
 };
 
 struct DynMethodPlan {
@@ -1273,6 +1280,8 @@ struct DynMethodPlan {
 class CallExpr : public Expr {
 public:
   std::map<size_t, DynArgumentPlan> DynArguments;
+  // Formatting intrinsics select a distinct method for each placeholder.
+  std::map<size_t, const FunctionDecl *> FormatMethods;
   std::shared_ptr<const ThreadHandoffSourcePlan> ThreadHandoffSource;
   std::shared_ptr<const PublicThreadPlan> PublicThreadSource;
   NativeSyncFactoryPtr NativeSyncFactorySource;
@@ -3007,6 +3016,7 @@ public:
   // Exact semantic owner of this impl after declaration resolution.  Short
   // TypeName remains source/diagnostic spelling only.
   ShapeDecl *ResolvedOwner = nullptr;
+  const TraitDecl *ResolvedTrait = nullptr;
   std::string TypeName;
   ImplHeaderSyntax HeaderSyntax;
   std::string TraitName;

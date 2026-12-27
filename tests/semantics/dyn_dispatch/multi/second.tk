@@ -1,0 +1,6 @@
+import a::{@Measure as Again, Meter as Third}
+fn second(x: dyn @Again<Item=i32>) -> i32 { return x.first() + x.tag() }
+pub fn other() -> i32 {
+    auto a = Third(n=30)
+    return second(a)
+}

@@ -6008,6 +6008,13 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
   bool isPrint = (call->Callee == "print" || (call->Callee.size() > 7 && call->Callee.substr(call->Callee.size() - 7) == "::print"));
   bool isStringFmt = (call->Callee == "String::fmt" || call->Callee == "std::string::String::fmt" || call->Callee == "string::fmt" || call->Callee == "std::string::string::fmt" || call->Callee == "fmt" || call->Callee == "std::string::fmt");
 
+  auto formatFunction = [&](size_t index) -> llvm::Function * {
+    auto selected = call->FormatMethods.find(index);
+    if (selected == call->FormatMethods.end())
+      return nullptr;
+    return m_Module->getFunction(selected->second->CodegenName);
+  };
+
   // New non-magical zero-overhead println/print unrolled code generation
   if (isPrintln || isPrint) {
       if (call->Args.empty())
@@ -6083,9 +6090,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                   }
               } else {
                   std::string soulTy = Type::stripMorphology(argExpr->ResolvedType ? argExpr->ResolvedType->getSoulName() : "");
-                  std::string ownerTy = ownerLinkName(argExpr->ResolvedType);
-                  if (ownerTy.empty())
-                      ownerTy = soulTy;
 
               if (soulTy == "String" || soulTy == "string" || soulTy == "str") {
                   llvm::Value *finalArg = argVal;
@@ -6158,19 +6162,7 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                   }
               }
               else {
-                  std::string funcName = ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-                  llvm::Function *toStrFn = m_Module->getFunction(funcName);
-                  if (!toStrFn) {
-                      std::string traitPrefix = isFmt ? "ToFormat_" : "ToString_";
-                      toStrFn = m_Module->getFunction(traitPrefix + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string"));
-                  }
-                  if (!toStrFn) {
-                      for (auto const &[traitName, traitDecl] : m_Traits) {
-                          std::string traitFunc = traitName + "_" + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-                          toStrFn = m_Module->getFunction(traitFunc);
-                          if (toStrFn) break;
-                      }
-                  }
+                  llvm::Function *toStrFn = formatFunction(argIndex);
 
                   if (toStrFn) {
                       bool isSRet = toStrFn->getReturnType()->isVoidTy();
@@ -6348,9 +6340,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
         if (argIndex < (int)call->Args.size()) {
             std::string soulTy = Type::stripMorphology(call->Args[argIndex]->ResolvedType ? call->Args[argIndex]->ResolvedType->getSoulName() : "");
-            std::string ownerTy = ownerLinkName(call->Args[argIndex]->ResolvedType);
-            if (ownerTy.empty())
-                ownerTy = soulTy;
             PhysEntity argEnt = genExpr(call->Args[argIndex].get());
             llvm::Value *argVal = argEnt.load(m_Builder);
 
@@ -6358,20 +6347,7 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
             if (isFmt) {
                 formatSpecifier = formatSpecifier.substr(1);
             }
-            std::string funcName = ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-
-            llvm::Function *toStrFn = m_Module->getFunction(funcName);
-            if (!toStrFn) {
-                std::string traitPrefix = isFmt ? "ToFormat_" : "ToString_";
-                toStrFn = m_Module->getFunction(traitPrefix + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string"));
-            }
-            if (!toStrFn) {
-                for (auto const &[traitName, traitDecl] : m_Traits) {
-                    std::string traitFunc = traitName + "_" + ownerTy + (isFmt ? "_to_string_fmt" : "_to_string");
-                    toStrFn = m_Module->getFunction(traitFunc);
-                    if (toStrFn) break;
-                }
-            }
+            llvm::Function *toStrFn = formatFunction(argIndex);
 
             if (soulTy == "String" || soulTy == "string" || soulTy == "str") {
                 if (isFmt) {
@@ -6398,6 +6374,10 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                     }
                 }
             } else {
+                if (!toStrFn) {
+                    error(call, DiagID::ERR_CODEGEN_TYPE_DOES_NOT_IMPLEMENT_TO_STRING_OR_T, soulTy);
+                    return nullptr;
+                }
                 bool isSRet = toStrFn->getReturnType()->isVoidTy();
                 llvm::Value *sretAlloca = nullptr;
                 if (isSRet) {
@@ -6408,7 +6388,7 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
                 }
 
                 llvm::Value *tmpStr = nullptr;
-                if (toStrFn && argVal) {
+                if (argVal) {
                     llvm::Value *finalArg = argVal;
                     if (toStrFn->arg_size() > (isSRet ? 1 : 0)) {
                         llvm::Type *targetTy = toStrFn->getArg(isSRet ? 1 : 0)->getType();
@@ -6812,6 +6792,13 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
   std::vector<llvm::Value *> argsV;
   for (size_t i = 0; i < call->Args.size(); ++i) {
+    if (auto plan = call->DynArguments.find(i); plan != call->DynArguments.end()) {
+      auto *argument = packDynArgument(plan->second, call->Args[i].get());
+      if (!argument)
+        return nullptr;
+      argsV.push_back(argument);
+      continue;
+    }
     const auto *cededArg =
         dynamic_cast<const CedeExpr *>(call->Args[i].get());
     const bool formalCeded =
@@ -7341,78 +7328,6 @@ PhysEntity CodeGen::genCallExpr(const CallExpr *call) {
 
     if (paramIdx < callee->getFunctionType()->getNumParams()) {
       llvm::Type *paramType = callee->getFunctionType()->getParamType(paramIdx);
-
-      // Unsizing Coercion (Concrete -> dyn @Trait)
-      std::string targetArgType =
-          (funcDecl ? funcDecl->Args[i].Type
-                    : (extDecl ? extDecl->Args[i].Type : ""));
-      if (targetArgType.size() >= 4 && targetArgType.substr(0, 3) == "dyn") {
-        // 1. Identify Trait Name
-        std::string traitName = "";
-        if (targetArgType.find("dyn @") == 0)
-          traitName = targetArgType.substr(5);
-        else if (targetArgType.find("dyn@") == 0)
-          traitName = targetArgType.substr(4);
-
-        // 2. Identify Concrete Type Name
-        std::string concreteName = "";
-        const Expr *argExpr = call->Args[i].get();
-
-        // The vtable is emitted against the semantic owner's stable linkage
-        // identity, not the source spelling of the concrete type.
-        concreteName = ownerLinkName(argExpr->ResolvedType);
-
-        // Legacy Fallback / Refinement
-        if (concreteName.empty() || concreteName == "void") {
-          if (auto *ve = dynamic_cast<const VariableExpr *>(argExpr)) {
-            if (m_Symbols.count(ve->Name)) {
-              llvm::Type *ct = m_Symbols[ve->Name].soulType;
-              if (m_TypeToName.count(ct))
-                concreteName = m_TypeToName[ct];
-            }
-          } else if (auto *ne = dynamic_cast<const NewExpr *>(argExpr)) {
-            concreteName = ne->Type;
-          } else if (auto *ie = dynamic_cast<const InitStructExpr *>(argExpr)) {
-            concreteName = ie->ShapeName;
-          }
-        }
-
-        // 3. Construct Fat Pointer
-        if (!concreteName.empty() && !traitName.empty()) {
-          std::string vtableName = "_VTable_" + concreteName + "_" + traitName;
-          llvm::GlobalVariable *vtable =
-              m_Module->getGlobalVariable(vtableName);
-          if (!vtable) {
-            llvm::Type *voidPtrTy = llvm::PointerType::getUnqual(m_Context);
-            llvm::ArrayType *arrTy = llvm::ArrayType::get(voidPtrTy, 0);
-            vtable = new llvm::GlobalVariable(*m_Module, arrTy, true,
-                                             llvm::GlobalValue::ExternalLinkage,
-                                             nullptr, vtableName);
-          }
-          if (vtable) {
-            llvm::Type *fatPtrTy = resolveType(targetArgType, false);
-            llvm::Value *ctxPtr = m_Builder.CreateBitCast(
-                val,
-                llvm::PointerType::getUnqual(m_Context));
-            llvm::Value *vtablePtr = m_Builder.CreateBitCast(
-                vtable,
-                llvm::PointerType::getUnqual(m_Context));
-
-            llvm::Value *fatPtr = llvm::UndefValue::get(fatPtrTy);
-            fatPtr = m_Builder.CreateInsertValue(fatPtr, ctxPtr, 0);
-            fatPtr = m_Builder.CreateInsertValue(fatPtr, vtablePtr, 1);
-
-            // Pass address of Fat Pointer (Struct)
-            llvm::AllocaInst *tmp =
-                createEntryBlockAlloca(fatPtrTy, nullptr, "dyn_tmp");
-            m_Builder.CreateStore(fatPtr, tmp);
-            val = tmp;
-            // Skip standard casting if we handled it here?
-            // paramType is ptr (to dyn struct). val is ptr (to dyn struct).
-            // types match.
-          }
-        }
-      }
 
       // FFI boundary automatic decay for cstr -> *char
       if (val && call->Args[i]->ResolvedType && call->Args[i]->ResolvedType->isShape()) {

@@ -420,6 +420,12 @@ private:
 
   llvm::Value *genStmt(const Stmt *stmt);
   llvm::Value *genStmtImpl(const Stmt *stmt);
+  bool usesStructReturn(const FunctionDecl *func,
+                        const std::shared_ptr<Type> &result);
+  llvm::FunctionType *lowerFunctionType(const FunctionDecl *func,
+                                        const std::string &funcName,
+                                        const std::shared_ptr<Type> &retTypeObj,
+                                        bool isSRet);
   llvm::Function *genFunction(const FunctionDecl *func,
                               const std::string &overrideName = "",
                               bool declOnly = false);
@@ -458,6 +464,12 @@ private:
   PhysEntity genInitStructExpr(const InitStructExpr *expr);
   PhysEntity genAnonymousRecordExpr(const AnonymousRecordExpr *expr);
   static const VariableExpr *concretePayloadCaptureVariable(const Expr *expr);
+  PhysEntity genDynMethodCall(const MethodCallExpr *expr, llvm::Value *pair);
+  llvm::GlobalVariable *getDynVTable(const DynArgumentPlan &plan, const Expr *arg);
+  llvm::Value *packDynArgument(const DynArgumentPlan &plan, const Expr *arg);
+  bool lowerMethodArguments(const MethodCallExpr *expr, const FunctionDecl *fd,
+                            llvm::FunctionType *abi, bool isStatic, bool isSRet,
+                            std::vector<llvm::Value *> &args);
   PhysEntity genMethodCall(const MethodCallExpr *expr);
   PhysEntity genCallExpr(const CallExpr *expr);
   PhysEntity genPostfixExpr(const PostfixExpr *expr);
