@@ -66,12 +66,14 @@ SHA = re.compile(r'[0-9a-f]{40}\Z')
 
 
 def modern(label):
-    if label.startswith(('v0.12.', 'v0.13.', 'v0.14.', 'v0.15.', 'v0.16.', 'v0.17.', 'v0.18.', 'v0.19.', 'v0.20.', 'v0.21.')) and not re.fullmatch(r'v0\.(?:12|13|14|15|16|17|18|19|20|21)\.(0|[1-9][0-9]*)', label):
+    if label.startswith(('v0.12.', 'v0.13.', 'v0.14.', 'v0.15.', 'v0.16.', 'v0.17.', 'v0.18.', 'v0.19.', 'v0.20.', 'v0.21.', 'v0.22.')) and not re.fullmatch(r'v0\.(?:12|13|14|15|16|17|18|19|20|21|22)\.(0|[1-9][0-9]*)', label):
         raise ValueError('noncanonical three-core release label')
-    return bool(re.fullmatch(r'v0\.(?:12|13|14|15|16|17|18|19|20|21)\.(0|[1-9][0-9]*)',label))
+    return bool(re.fullmatch(r'v0\.(?:12|13|14|15|16|17|18|19|20|21|22)\.(0|[1-9][0-9]*)',label))
 
 
 def policy_id(label):
+    if label.startswith('v0.22.'):
+        return 'toka.release-platforms.0.22.v1'
     if label.startswith('v0.21.'):
         return 'toka.release-platforms.0.21.v1'
     if label.startswith('v0.20.'):
@@ -92,7 +94,7 @@ def policy_id(label):
 
 
 def core_targets(label):
-    if not re.fullmatch(r'v0\.(?:11|12|13|14|15|16|17|18|19|20|21)\.(0|[1-9][0-9]*)',label):
+    if not re.fullmatch(r'v0\.(?:11|12|13|14|15|16|17|18|19|20|21|22)\.(0|[1-9][0-9]*)',label):
         raise ValueError('unsupported or noncanonical release label')
     return CORE if modern(label) else LEGACY
 
@@ -4554,6 +4556,178 @@ def candidate_021_receipt_errors(receipt, revision, label, target=None):
     return errors
 
 
+
+# The 0.22 replay input is checked before an installed SDK is executed, and
+# the same command contract is checked again on qualification and promotion.
+EXPECTED_022_FIXTURES_DIGEST = 'a6169d4934ecffe3a0202abf11ed3b3c8876937014650050dd98453eb2faa673'
+INTERFACE_022 = {
+    'compiler_version': '0.22.0-1', 'language_epoch': '0.22', 'encap_epoch': '0.19',
+    'format_version': '7', 'local_body_policy': 'checked-local-v2',
+    'local_body_definitions': 't/0/2,i/0/0,i/0/1',
+}
+NEGATIVE_022 = {
+    'missing': 'E0617', 'duplicate': 'E0617', 'hole': 'E0617',
+    'permission': 'E0443', 'forward': 'E04571', 'return': 'E0406',
+    'alias': 'E0475', 'raw': 'E0625', 'ascription': 'E0497',
+}
+
+
+def commands_022(sdk, work, scripts, python):
+    """Ordered (name, relative cwd, argv, expected diagnostic) contract."""
+    tools = {name: str(Path(sdk) / 'bin' / name) for name in TOOLS}
+    cc = tools['tokac']
+    for tool in TOOLS:
+        yield 'version-' + tool, '.', [tools[tool], '--version'], None
+    for level in ('O0', 'O2'):
+        opt = '-' + level
+        for mode in ('source', 'hidden'):
+            folder = level + '/' + mode
+            prefix = level + '-' + mode + '-'
+            if mode == 'hidden':
+                yield prefix + 'provider', folder, [
+                    cc, opt, '-c', '--emit-interface', 'provider.tk', '-o', 'provider.o'], None
+            for action, flags in [('check', ['--check-only']), ('ir', ['--emit-llvm', '-o', 'main.ll']),
+                                  ('object', ['-c', '-o', 'main.o'])]:
+                yield prefix + action, folder, [cc, opt, *flags, 'main.tk'], None
+            objects = ['provider.o'] if mode == 'hidden' else []
+            yield prefix + 'link', folder, [cc, opt, 'main.tk', *objects, '-o', 'app'], None
+            yield prefix + 'run', folder, [str(Path(work) / folder / 'app')], None
+    for name, code in NEGATIVE_022.items():
+        for action, flags in [('check', ['--check-only']), ('ir', ['--emit-llvm']),
+                              ('object', ['-c', '--emit-interface'])]:
+            yield name + '-' + action, 'negative', [
+                cc, '--diagnostics-json', *flags, name + '.tk', '-o', 'bad.o'], code
+    for name in ('missing-surface', 'stale-epoch', 'missing-default'):
+        yield name, 'incompatible', [cc, '-c', 'main.tk', '-o', 'bad.o'], 'E0901'
+    for i in (1, 2):
+        yield 'format-' + str(i), 'format', [tools['tokafmt'], 'main.tk'], None
+    yield 'formatted', 'format', [cc, '--check-only', 'main.tk'], None
+    yield 'evidence', 'O0/hidden', [
+        tools['toka'], 'evidence', '--version', '2', '--json', 'main.tk'], None
+    yield 'visibility', '.', [
+        python, str(Path(scripts) / 'test_019_stage2_visibility_sema.py'), '--build-dir', sdk], None
+    yield 'convergence', '.', [
+        python, str(Path(scripts) / 'test_compositional_convergence.py'), '--build-dir', sdk,
+        '--suite-dir', str(Path(scripts) / 'r018_fixtures')], None
+
+
+def candidate_022_receipt_errors(receipt, revision, label, target):
+    """Validate actual tool invocations, hidden inputs, controls and outputs."""
+    if not isinstance(receipt, dict):
+        return ['missing 0.22 installed candidate receipt']
+    manifest = get_bundle_manifest() or {}
+    modules = manifest.get('modules', {})
+    def hashed(value):
+        return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+    script_hash = modules.get('test_0_22_candidate.py')
+    examples = manifest.get('examples_022')
+    if (not hashed(script_hash) or not isinstance(examples, dict) or
+            set(examples) != {'main.tk', 'provider.tk'} or not all(map(hashed, examples.values())) or
+            manifest.get('fixtures_digest_022') != EXPECTED_022_FIXTURES_DIGEST):
+        return ['missing 0.22 replay input identities']
+    expected = {
+        'schema': 'toka.0.22-candidate-controls', 'version': 1, 'result': 'pass',
+        'candidate_revision': revision, 'version_label': label, 'target': target,
+        'build_testing': False, 'source_dirty': False, 'interface': INTERFACE_022,
+        'control_script_sha256': script_hash, 'examples': examples,
+        'fixtures_digest': EXPECTED_022_FIXTURES_DIGEST,
+        'slots': ['value', 'advance', 'offset'], 'default_slots': [2],
+    }
+    errors = []
+    if (not isinstance(revision, str) or not SHA.fullmatch(revision) or
+            not isinstance(label, str) or not re.fullmatch(r'v0\.22\.(0|[1-9][0-9]*)', label) or
+            target not in CORE + (OPTIONAL,)):
+        return ['invalid 0.22 release identity']
+    for key, value in expected.items():
+        actual = receipt.get(key)
+        if type(actual) is not type(value) or actual != value:
+            errors.append('0.22 identity mismatch: ' + key)
+    paths = [receipt.get(key) for key in ('sdk', 'work', 'scripts', 'python')]
+    if not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+        return errors + ['0.22 command roots are missing']
+    sdk, work, scripts, python = paths
+    if not Path(python).name.startswith('python'):
+        errors.append('unexpected 0.22 control interpreter')
+    binaries = receipt.get('tools')
+    if not isinstance(binaries, dict) or set(binaries) != set(TOOLS) or not all(map(hashed, binaries.values())):
+        errors.append('missing 0.22 installed tool fingerprints')
+    commands = list(commands_022(*paths))
+    rows = receipt.get('receipts')
+    if not isinstance(rows, list) or len(rows) != len(commands):
+        return errors + ['incomplete 0.22 command list']
+    outputs = {}
+    for row, (name, folder, argv, diagnostic) in zip(rows, commands):
+        if not isinstance(row, dict):
+            errors.append('invalid command: ' + name)
+            continue
+        if (row.get('name') != name or row.get('argv') != argv or
+                row.get('cwd') != str(Path(work) / folder) or
+                type(row.get('exit_code')) is not int or row['exit_code'] != int(bool(diagnostic)) or
+                row.get('diagnostic') != diagnostic or row.get('artifacts_absent') is not bool(diagnostic) or
+                not hashed(row.get('stdout_sha256')) or not hashed(row.get('stderr_sha256'))):
+            errors.append('invalid 0.22 invocation: ' + name)
+        if name.startswith('version-'):
+            stdout = row.get('stdout')
+            if (not isinstance(stdout, str) or not re.search(
+                    r'\bversion ' + re.escape(label[1:]) + r'(?=\s|$)', stdout) or
+                    hashlib.sha256(stdout.encode()).hexdigest() != row.get('stdout_sha256')):
+                errors.append('unverified tool version: ' + name)
+        if diagnostic:
+            detail = row.get('diagnostic_text')
+            if (not isinstance(detail, str) or diagnostic not in detail or
+                    hashlib.sha256(detail.encode()).hexdigest() !=
+                    row.get('stderr_sha256' if diagnostic == 'E0901' else 'stdout_sha256')):
+                errors.append('unverified diagnostic: ' + name)
+        if name.endswith(('-provider', '-link', '-object', '-ir')) and not diagnostic:
+            if not hashed(row.get('output_sha256')):
+                errors.append('missing artifact: ' + name)
+        if name.endswith('-run') and row.get('input_sha256') != outputs.get(name[:-3] + 'link'):
+            errors.append('executed bytes differ from linked program: ' + name)
+        outputs[name] = row.get('output_sha256')
+        if name == 'evidence':
+            text = row.get('stdout')
+            if not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != row.get('stdout_sha256'):
+                errors.append('missing installed evidence output')
+            else:
+                try:
+                    document = json.loads(text)
+                    records = [r for r in document['records'] if r['rule'] == 'DYN-DISPATCH-001']
+                    calls = {r['dyn']['method']: (r['dyn']['slot'], r['dyn']['permission'])
+                             for r in records if r['operation'] == 'DynCall'}
+                    if (document['schema'] != 'toka.semantic-evidence-view' or document['version'] != 2 or
+                            document['result'] != 'passed' or
+                            calls != {'value': (0, 'shared'), 'advance': (1, 'exclusive'), 'offset': (2, 'shared')} or
+                            not any(r['operation'] == 'DynForward' for r in records) or
+                            not any(r['operation'] == 'DynErasure' for r in records) or
+                            any(r['decision'] != 'Allow' or
+                                (r['operation'] != 'DynErasure' and ('targets' in r['dyn'] or 'owner' in r['dyn']))
+                                for r in records)):
+                        errors.append('invalid installed dispatch evidence')
+                except (KeyError, ValueError, TypeError):
+                    errors.append('malformed installed dispatch evidence')
+        if name in ('visibility', 'convergence'):
+            text = row.get('stdout')
+            required = ('All 41 Stage 2/4.1 verification checks PASSED.' if name == 'visibility'
+                        else 'All 60 Compositional Convergence probes passed successfully')
+            if (not isinstance(text, str) or required not in text or
+                    hashlib.sha256(text.encode()).hexdigest() != row.get('stdout_sha256')):
+                errors.append('missing installed compatibility matrix: ' + name)
+    by_name = {r['name']: r for r in rows if isinstance(r, dict) and isinstance(r.get('name'), str)}
+    if (by_name.get('format-1', {}).get('stdout_sha256') != by_name.get('format-2', {}).get('stdout_sha256')
+            or by_name.get('format-1', {}).get('stdout_sha256') == hashlib.sha256(b'').hexdigest()):
+        errors.append('0.22 formatter output changed or empty')
+    for level in ('O0', 'O2'):
+        provider = by_name.get(level + '-hidden-provider', {})
+        for step in ('check', 'ir', 'object', 'link'):
+            consumer = by_name.get(level + '-hidden-' + step, {})
+            if (consumer.get('source_hidden') is not True or not hashed(provider.get('interface_sha256'))
+                    or provider.get('interface_sha256') != consumer.get('interface_sha256')
+                    or provider.get('output_sha256') != consumer.get('provider_sha256')):
+                errors.append('0.22 source-hidden inputs differ: ' + level + ' ' + step)
+    return errors
+
+
 def summary_errors(summary,revision,label):
     errors=[]
     if summary.get('schema')!='toka.release-qualification-summary' or summary.get('version')!=2 or \
@@ -4614,6 +4788,11 @@ def summary_errors(summary,revision,label):
             r_errors = candidate_021_receipt_errors(row.get('candidate_021'), revision, label, target=row.get('target'))
             if r_errors:
                 errors.append('0.21 installed candidate proof invalid for %s: %s' % (row.get('target'), '; '.join(r_errors)))
+    if label.startswith('v0.22.'):
+        for row in summary.get('reports',[]):
+            r_errors = candidate_022_receipt_errors(row.get('candidate_022'), revision, label, target=row.get('target'))
+            if r_errors:
+                errors.append('0.22 installed candidate proof invalid for %s: %s' % (row.get('target'), '; '.join(r_errors)))
     optional=summary.get('optional_targets')
     if not isinstance(optional,dict) or set(optional)!={OPTIONAL}:errors.append('optional target status must be explicit')
     else:errors+=optional_errors(optional[OPTIONAL],revision,label)

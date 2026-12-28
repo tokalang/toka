@@ -166,6 +166,7 @@ def parse_counts(name, output):
                 if "candidate_019" in data:counts["candidate_019"]=data["candidate_019"]
                 if "candidate_020" in data:counts["candidate_020"]=data["candidate_020"]
                 if "candidate_021" in data:counts["candidate_021"]=data["candidate_021"]
+                if "candidate_022" in data:counts["candidate_022"]=data["candidate_022"]
                 if "r3_r5" in data:counts["r3_r5"]=data["r3_r5"]
                 break
     elif name == "native_build_reference":
@@ -244,13 +245,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--target", required=True)
-    parser.add_argument("--version", default="v0.21.0")
+    parser.add_argument("--version", default="v0.22.0")
     parser.add_argument("--build-dir", default="build")
     parser.add_argument("--work-dir", default="/tmp/toka-release-gate")
     parser.add_argument("--allow-dirty", action="store_true")
     args = parser.parse_args()
-    if not re.fullmatch(r"v0\.(?:11|12|13|14|15|16|17|18|19|20|21)\.(0|[1-9][0-9]*)", args.version):
-        parser.error("release label must be a canonical v0.11.x/v0.12.x/v0.13.x/v0.14.x/v0.15.x/v0.16.x/v0.17.x/v0.18.x/v0.19.x/v0.20.x/v0.21.x tag")
+    if not re.fullmatch(r"v0\.(?:11|12|13|14|15|16|17|18|19|20|21|22)\.(0|[1-9][0-9]*)", args.version):
+        parser.error("release label must be a canonical v0.11.x/v0.12.x/v0.13.x/v0.14.x/v0.15.x/v0.16.x/v0.17.x/v0.18.x/v0.19.x/v0.20.x/v0.21.x/v0.22.x tag")
 
     root = Path(__file__).resolve().parents[2]
     build_dir = (root / args.build_dir).resolve()
@@ -423,14 +424,16 @@ def main():
         )),
     )
 
-    if args.version.startswith(('v0.13.', 'v0.14.', 'v0.15.', 'v0.16.', 'v0.17.', 'v0.18.', 'v0.19.', 'v0.20.', 'v0.21.')):
+    if args.version.startswith(('v0.13.', 'v0.14.', 'v0.15.', 'v0.16.', 'v0.17.', 'v0.18.', 'v0.19.', 'v0.20.', 'v0.21.', 'v0.22.')):
         standard = work_dir/'standard-sdk-build'
         cache={}
         for line in (build_dir/'CMakeCache.txt').read_text().splitlines():
             if '=' in line and ':' in line.split('=',1)[0]:
                 key,value=line.split('=',1);cache[key.split(':',1)[0]]=value
         inherited=['-D'+key+'='+cache[key] for key in ('CMAKE_C_COMPILER','CMAKE_CXX_COMPILER','CMAKE_CXX_FLAGS','LLVM_DIR') if cache.get(key)]
-        if args.version.startswith('v0.21.'):
+        if args.version.startswith('v0.22.'):
+            controls_subdir = 'candidate-022-installed'
+        elif args.version.startswith('v0.21.'):
             controls_subdir = 'candidate-021-installed'
         elif args.version.startswith('v0.20.'):
             controls_subdir = 'candidate-020-installed'

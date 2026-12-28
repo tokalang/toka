@@ -146,6 +146,11 @@ def report_errors(report, revision, version_label):
             c_errors = platforms.candidate_021_receipt_errors(c021, revision, version_label, target=target)
             if c_errors:
                 errors.append(target+': required 0.21 installed candidate controls invalid: '+'; '.join(c_errors))
+        if version_label.startswith('v0.22.') and stage.get('name')=='package_smoke':
+            c022 = stage.get('counts',{}).get('candidate_022')
+            c_errors = platforms.candidate_022_receipt_errors(c022, revision, version_label, target=target)
+            if c_errors:
+                errors.append(target+': required 0.22 installed candidate controls invalid: '+'; '.join(c_errors))
     return errors
 
 
@@ -255,6 +260,8 @@ def main():
             reports[-1]['candidate_020']=next((stage.get('counts',{}).get('candidate_020') for stage in report.get('stages',[]) if stage.get('name')=='package_smoke'),None)
         if args.version_label.startswith('v0.21.'):
             reports[-1]['candidate_021']=next((stage.get('counts',{}).get('candidate_021') for stage in report.get('stages',[]) if stage.get('name')=='package_smoke'),None)
+        if args.version_label.startswith('v0.22.'):
+            reports[-1]['candidate_022']=next((stage.get('counts',{}).get('candidate_022') for stage in report.get('stages',[]) if stage.get('name')=='package_smoke'),None)
 
     missing = sorted(set(targets) - set(seen))
     unexpected = sorted(set(seen) - set(targets))
