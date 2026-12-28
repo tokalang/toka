@@ -1,0 +1,17 @@
+pub trait @Counter {
+    type Item
+    pub fn value(self) -> Item
+    pub fn advance(self#, step: i32) -> i32
+    pub fn offset(self) -> i32 { return 7 }
+}
+
+pub shape Meter<T>(pub sample: T, pub ticks#: i32)
+
+impl<T> Meter<T>@Counter {
+    type Item = T
+    pub fn advance(self#, step: i32) -> i32 {
+        self.ticks = self.ticks + step
+        return self.ticks
+    }
+    pub fn value(self) -> Item { return self.sample }
+}
