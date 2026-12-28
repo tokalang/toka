@@ -33,7 +33,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", required=True)
     args = parser.parse_args()
-    tokac = Path(args.build_dir).resolve() / "bin" / "tokac"
+    suffix = ".exe" if os.name == "nt" else ""
+    tokac = Path(args.build_dir).resolve() / "bin" / ("tokac" + suffix)
     require(tokac.is_file(), "tokac is missing: " + str(tokac))
 
     named_results = {
@@ -135,7 +136,7 @@ def main():
     require(positive.returncode == 0 and not positive.stderr,
             "dynamic-trait Copy KeepLive or temporary exemption regressed")
     with tempfile.TemporaryDirectory(prefix="toka-stage1-dynamic-") as temp:
-        artifact = Path(temp) / "dynamic-positive"
+        artifact = Path(temp) / ("dynamic-positive" + suffix)
         built = subprocess.run(
             [str(tokac), str(FIXTURES / "temporary_and_copy_keep_live.tk"),
              "-o", str(artifact)], cwd=ROOT, stdout=subprocess.PIPE,

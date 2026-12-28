@@ -92,6 +92,13 @@ jobs:
           python3 tools/scripts/test_restricted_cancellation_profile.py --candidate-sha "$GITHUB_SHA" --conformance-output build/toka-restricted-cancellation-windows.json
           python3 tools/scripts/test_generic_recursion.py --build-dir build --output-dir build/generic-recursion-gate-report
 
+      - name: Check borrowed dispatch and separate linking
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure -R '^toka_(dyn_trait_type|permission_syntax|stage1_dynamic_trait_parameter_cede)$'
+          python3 tools/scripts/test_dyn_trait_semantics.py --build-dir build --all-modes --output-receipt build/dyn-modes.json
+          python3 tools/scripts/test_dyn_trait_codegen.py --build-dir build --output-receipt build/dyn-codegen.json
+
       - name: Upload dogfood evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -99,6 +106,8 @@ jobs:
           name: windows-dogfood
           path: |
             build/windows-dogfood.json
+            build/dyn-codegen.json
+            build/dyn-modes.json
             build/taskhandle-lifecycle-conformance-windows.json
             build/toka-restricted-cancellation-windows.json
             build/generic-recursion-gate-report/

@@ -2,6 +2,7 @@
 """Check synchronous borrowed dyn formation, calls and the lowering boundary."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,7 +43,35 @@ impl Box@Reader {
 """
 
 
+BINDINGS = {
+    # Spelling, expected diagnostic and the token that owns the primary range.
+    "binding unknown": ("Miss=i32", "E0617", "Miss"),
+    "binding duplicate": ("Item=i32, Item=u8", "E0617", "Item=u8"),
+    "binding positional": ("i32", "E0617", "i32"),
+    "binding hole": ("Item=_", "E0617", "_>"),
+    "binding undefined": ("Item=Unbound", "E0463", "Unbound"),
+    "binding value permission": ("Item=i32#", "E0496", "i32#"),
+    "binding handle permission": ("Item=&i32#", "", ""),
+}
+
+
 def cases():
+    for name, (binding, code, _) in BINDINGS.items():
+        yield name, READ + "fn f(_x: dyn @Read<" + binding + ">) {}" + MAIN, code
+    for fixture in ("associated_type", "generic_trait", "generic_method", "async_param",
+                    "cross_module_private_method"):
+        path = ROOT / "tests/fail" / ("dyn_trait_" + fixture + ".tk")
+        yield fixture, path.read_text(), "E0437" if fixture == "cross_module_private_method" else "E0617"
+    for name, expected, actual in (("raw identity", "*Node", "?Node"),
+                                   ("reference permission", "&Node", "&Node#"),
+                                   ("no numeric widening", "i32", "i8")):
+        yield name, READ + "shape Node(v:i32)\nfn use(_x: dyn @Read<Item=" + expected + ">) {}\n" + (
+            "fn f(x:dyn @Read<Item=" + actual + ">) { use(x) }") + MAIN, "E04571"
+    yield "per item", ("trait @Slot { per type Item }\n"
+                       "fn f(_x: dyn @Slot<Item=i32>) {}" + MAIN), "E0617"
+    yield "no result ascription", READ + "fn f(x:View) -> i32 { return x.size():i32 }" + MAIN, "E0497"
+    rollback = ROOT / "tests/semantics/stage1_dynamic_trait_cede/rejected_expression_receiver_restores_source.tk"
+    yield "expression receiver rollback", rollback.read_text(), "E04509"
     yield "complete binding", (BASELINE / "complete_binding.tk").read_text(), ""
     yield "real call", (BASELINE / "bound_call.tk").read_text(), ""
     yield "consuming receiver", (BASELINE / "cede_receiver.tk").read_text(), "E0617"
@@ -357,7 +386,7 @@ def main():
     parser.add_argument("--all-modes", action="store_true")
     parser.add_argument("--output-receipt", type=Path)
     args = parser.parse_args()
-    tokac = args.build_dir.resolve() / "bin/tokac"
+    tokac = args.build_dir.resolve() / "bin" / ("tokac.exe" if os.name == "nt" else "tokac")
     env = {k: v for k, v in os.environ.items() if not k.startswith("TOKA_")}
     env.update(TOKA_LIB=str(ROOT / "lib"), TOKA_USE_LIB_CACHE="0")
     results = []
@@ -372,7 +401,9 @@ def main():
         elif args.all_modes or name == "real call":
             modes.extend([("-c", "-o", "test.o"), ("--emit-llvm", "-o", "test.ll")])
         for flags in modes:
-            cmd = [str(tokac), "--diagnostics-json", *flags, "-I", ".", path.name]
+            cmd = [str(tokac), "--diagnostics-json", *flags, "-I", ".", "-I", str(ROOT), path.name]
+            for file in ("test.o", "test.ll", "test.tki"):
+                (cwd / file).unlink(missing_ok=True)
             existing = set(cwd.iterdir())
             run = subprocess.run(cmd, cwd=cwd, env=env, text=True,
                                  capture_output=True, timeout=90)
@@ -381,15 +412,35 @@ def main():
             diagnostics = json.loads(run.stdout)["diagnostics"]
             errors = [d["code"] for d in diagnostics if d["severity"] == "error"]
             codes = [d["code"] for d in diagnostics]
+            expected_errors = [code] if code.startswith("E") else []
+            if name == "expression receiver rollback":
+                # Binding the rejected result also fails. The original source
+                # and the untransferred argument must remain available.
+                expected_errors.append("E0402")
+                for diag, token in zip((d for d in diagnostics if d["severity"] == "error"),
+                                       ("amount", "rejected")):
+                    pos = diag["primary"]["range"]["start"]
+                    if not source.splitlines()[pos["line"]][pos["character"]:].startswith(token):
+                        raise RuntimeError(f"wrong rollback site: {diag}")
             if (run.returncode != int(code.startswith("E")) or
-                    errors != ([code] if code.startswith("E") else []) or
+                    errors != expected_errors or
                     (code and code not in codes) or
                     (emit and not (cwd / flags[-1]).is_file()) or
                     (not emit and any(f.suffix in (".o", ".ll", ".tki")
                                       for f in set(cwd.iterdir()) - existing))):
                 raise RuntimeError(f"{name} {flags}: {run.returncode} {diagnostics} {run.stderr}")
-            results.append(dict(name=name, flags=flags, exit=run.returncode,
-                                diagnostics=diagnostics))
+            if name in BINDINGS and code:
+                primary = next(d for d in diagnostics if d["severity"] == "error")
+                position = primary["primary"]["range"]["start"]
+                line = source.splitlines()[position["line"]]
+                if not line[position["character"]:].startswith(BINDINGS[name][2]):
+                    raise RuntimeError(f"{name} points at the wrong token: {primary}")
+            if any(d["code"] == "E0463" and "Item=" in d["message"] for d in diagnostics):
+                raise RuntimeError(f"{name}: binding parsed as an undeclared type")
+            results.append(dict(name=name, flags=flags, expected=code, exit=run.returncode,
+                                input_sha256=hashlib.sha256(source.encode()).hexdigest(),
+                                output_sha256=hashlib.sha256((cwd / flags[-1]).read_bytes()).hexdigest()
+                                if emit else None, diagnostics=diagnostics))
 
         if ordinary:
             exe = cwd / ("run.exe" if os.name == "nt" else "run")

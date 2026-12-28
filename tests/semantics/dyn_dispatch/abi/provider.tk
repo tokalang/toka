@@ -1,0 +1,19 @@
+import core/option::{Option}
+
+pub shape Wide(pub a: i64, pub b: i64, pub c: i64, pub d: i64)
+pub trait @Transform {
+    type Input
+    type Output
+    pub fn next(self#) -> Option<Input>
+    pub fn map(self, value: Output) -> Output
+}
+pub shape Cursor(pub n#: i32)
+impl Cursor@Transform {
+    type Output = Wide
+    type Input = i32
+    pub fn map(self, value: Output) -> Output { return value }
+    pub fn next(self#) -> Option<Input> {
+        self.n = self.n + 1
+        return Option<Input>::Some(self.n)
+    }
+}
