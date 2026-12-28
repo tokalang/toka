@@ -150,9 +150,8 @@ fi
 if [[ "$VERSION" == v0.22.* ]]; then
     mkdir -p "${PACKAGE_DIR}/examples" "${PACKAGE_DIR}/schemas"
     cp -R examples/dyn_dispatch "${PACKAGE_DIR}/examples/"
-    cp docs/compatibility_0.22.md docs/semantic_evidence_v2.md "${PACKAGE_DIR}/docs/"
-    cp schemas/toka.semantic-evidence.v2.schema.json \
-       schemas/toka.semantic-evidence-view.v2.schema.json "${PACKAGE_DIR}/schemas/"
+    cp docs/compatibility_0.22.md docs/semantic_evidence_v{1,2}.md "${PACKAGE_DIR}/docs/"
+    cp schemas/toka.semantic-evidence{,-view}.v{1,2}.schema.json "${PACKAGE_DIR}/schemas/"
 fi
 
 # Copy meta files

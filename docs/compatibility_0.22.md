@@ -43,7 +43,10 @@ helper whose checked template is available can be specialized locally.
 
 ## Reproduction
 
-The [replay example](../tests/semantics/dyn_replay) includes a re-export,
+The [installed SDK example](../examples/dyn_dispatch/README.md) shows how
+to remove a provider source file and replay a checked interface with its object.
+
+The source checkout's `tests/semantics/dyn_replay` suite includes a re-export,
 an external package, a caller with a same-named helper, a generic owner and
 a concrete override. Run the following in a source checkout. The optional
 previous compiler is a separate 0.21 source build with its matching library.
