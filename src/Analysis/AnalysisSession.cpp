@@ -233,6 +233,7 @@ AnalysisResult AnalysisSession::analyze(const std::string &rootPath) {
   }
   result.Stats.TotalModules = nextModules.size();
 
+  std::shared_ptr<Module> registry;
   bool checked = !nextModules.empty();
   if (checked) {
     Sema sema;
@@ -252,6 +253,8 @@ AnalysisResult AnalysisSession::analyze(const std::string &rootPath) {
       sema.checkShapeSovereignty();
       checked = !DiagnosticEngine::hasErrors();
     }
+    if (checked)
+      registry = sema.extractGenericRegistry();
   }
 
   result.Diagnostics = DiagnosticEngine::records();
@@ -292,6 +295,18 @@ AnalysisResult AnalysisSession::analyze(const std::string &rootPath) {
         Modules.push_back(std::move(found->second));
     }
   }
+
+  // Build the index while both the previous and current declarations are
+  // alive. Keep the corresponding owners when an overlay reuses modules.
+  decltype(GenericRegistries) retained;
+  for (const auto &module : Modules) {
+    auto previous = GenericRegistries.find(module.get());
+    if (previous != GenericRegistries.end())
+      retained.emplace(module.get(), previous->second);
+    else if (checked)
+      retained.emplace(module.get(), registry);
+  }
+  GenericRegistries = std::move(retained);
 
   result.Success = checked;
   result.HasFreshIndex = checked;

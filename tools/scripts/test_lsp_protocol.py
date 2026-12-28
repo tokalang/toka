@@ -259,7 +259,8 @@ def main():
             library = Path(temp) / "lib.tk"
             library_text = (
                 "/// Increment a value.\n"
-                "pub fn bump(x: i32) -> i32 { return x + 1 }\n"
+                "pub fn bump(x: i32) -> i32 { return keep<i32>(x + 1) }\n"
+                "fn keep<T>(x: T) -> T { return x }\n"
             )
             library.write_text(library_text, encoding="utf-8")
             library_uri = library.as_uri()
@@ -378,6 +379,15 @@ def main():
             require(unformatted_diagnostics == [],
                     "unformatted valid document produced diagnostics: " +
                     json.dumps(unformatted_diagnostics, sort_keys=True))
+            # The root was edited again, but the library and the generic
+            # specialization referenced by its checked body were reused.
+            generic = client.request(
+                "cached-generic", "textDocument/definition",
+                text_document_position(library_uri, 1, changed_library.splitlines()[1].index("keep")),
+            )["result"]
+            require(generic and generic["uri"] == library_uri and
+                    generic["range"]["start"]["line"] == 2,
+                    "cached specialization lost its definition after a root-only edit")
             formatting = client.request(
                 15, "textDocument/formatting",
                 {"textDocument": {"uri": uri}, "options": {"tabSize": 4}},
