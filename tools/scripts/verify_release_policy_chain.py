@@ -141,8 +141,7 @@ def validate_promotion(args,observed):
                 if c_errors:
                     raise ValueError('0.21 replay receipt invalid in promotion (%s): %s' % (row.get('target'), '; '.join(c_errors)))
             if args.tag_name.startswith('v0.22.'):
-                c022 = row.get('candidate_022')
-                c_errors = policy.candidate_022_receipt_errors(c022, args.candidate_sha, args.tag_name, target=row.get('target'))
+                c_errors = policy.replay_022_errors(row, summary, args.candidate_sha, args.tag_name)
                 if c_errors:
                     raise ValueError('0.22 replay receipt invalid in promotion (%s): %s' % (row.get('target'), '; '.join(c_errors)))
         observed['archive_source']=source

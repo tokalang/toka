@@ -355,6 +355,7 @@ def main():
              "--build-dir", str(build_dir),
              "--diagnostics-dir", str(log_dir / "developer-experience")],
             [sys.executable, "tools/scripts/test_release_workflow.py"],
+            [sys.executable, "tools/scripts/test_0_22_release_contract.py"],
             [sys.executable, "tools/scripts/test_candidate_replay_binding.py"],
             [sys.executable, "tools/scripts/test_release_promotion.py"],
             [sys.executable, "tools/scripts/test_release_version_identity.py",

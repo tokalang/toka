@@ -64,7 +64,7 @@ def validate(args, observed=None):
         if not SHA.fullmatch(args.candidate_sha):return ['invalid candidate SHA']
         return validate_promotion(args,observed)
     if not TAG.fullmatch(args.tag_name):
-        errors.append("tag is not a canonical v0.11.x release")
+        errors.append("tag is not a supported canonical release label")
     if not SHA.fullmatch(args.candidate_sha):
         errors.append("candidate SHA is invalid")
     if args.qualification_run_id <= 0 or args.replay_run_id <= 0:

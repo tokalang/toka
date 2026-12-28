@@ -3,7 +3,7 @@
   "version": 1,
   "modules": {
     "validate_sdk_basic.py": "bdf7cac2b303ffa725ff9e2c678a6f8eea40df22bb924941475f92ddec564910",
-    "release_platform_policy.py": "32dc2f0c217ac45911437bad9f8e7b747ce4e5539125bf4700027197f77d0346",
+    "release_platform_policy.py": "c0946c85fb237d79bceacabb1659bebb6f4375efe3ff743e8169c084c9244bf7",
     "test_toka_add.py": "18b656a21aff901f497f4d4d0aac39dfe5dd25b02a75635761bf980d3709dbe0",
     "test_toka_add_installed.py": "3f250187b467d53d2fd055a9055b9cf944fdcc41c6a6f18ea8a94c9523d762c7",
     "test_toka_evidence_installed.py": "00a44f7ba7cbe1549eb13a48e8e830c3862adfffd56bf378e07fe83ad0e64258",

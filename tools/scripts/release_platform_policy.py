@@ -4565,6 +4565,11 @@ INTERFACE_022 = {
     'format_version': '7', 'local_body_policy': 'checked-local-v2',
     'local_body_definitions': 't/0/2,i/0/0,i/0/1',
 }
+INCOMPATIBLE_022 = {
+    'missing-surface': 'Missing replay_surface_hash metadata',
+    'stale-epoch': 'Interface language_epoch mismatch (expected 0.22, got 0.21)',
+    'missing-default': 'Missing executable trait default definition',
+}
 NEGATIVE_022 = {
     'missing': 'E0617', 'duplicate': 'E0617', 'hole': 'E0617',
     'permission': 'E0443', 'forward': 'E04571', 'return': 'E0406',
@@ -4597,7 +4602,7 @@ def commands_022(sdk, work, scripts, python):
                               ('object', ['-c', '--emit-interface'])]:
             yield name + '-' + action, 'negative', [
                 cc, '--diagnostics-json', *flags, name + '.tk', '-o', 'bad.o'], code
-    for name in ('missing-surface', 'stale-epoch', 'missing-default'):
+    for name in INCOMPATIBLE_022:
         yield name, 'incompatible', [cc, '-c', 'main.tk', '-o', 'bad.o'], 'E0901'
     for i in (1, 2):
         yield 'format-' + str(i), 'format', [tools['tokafmt'], 'main.tk'], None
@@ -4679,6 +4684,16 @@ def candidate_022_receipt_errors(receipt, revision, label, target):
                     hashlib.sha256(detail.encode()).hexdigest() !=
                     row.get('stderr_sha256' if diagnostic == 'E0901' else 'stdout_sha256')):
                 errors.append('unverified diagnostic: ' + name)
+            elif diagnostic != 'E0901':
+                try:
+                    codes = [item['code'] for item in json.loads(detail)['diagnostics']
+                             if item['severity'] == 'error']
+                    if codes != [diagnostic]:
+                        errors.append('unexpected 0.22 diagnostic: ' + name)
+                except (KeyError, ValueError, TypeError):
+                    errors.append('malformed 0.22 diagnostic: ' + name)
+            elif 'error[E0901]' not in detail or INCOMPATIBLE_022[name] not in detail:
+                errors.append('missing interface rejection: ' + name)
         if name.endswith(('-provider', '-link', '-object', '-ir')) and not diagnostic:
             if not hashed(row.get('output_sha256')):
                 errors.append('missing artifact: ' + name)
@@ -4695,6 +4710,13 @@ def candidate_022_receipt_errors(receipt, revision, label, target):
                     records = [r for r in document['records'] if r['rule'] == 'DYN-DISPATCH-001']
                     calls = {r['dyn']['method']: (r['dyn']['slot'], r['dyn']['permission'])
                              for r in records if r['operation'] == 'DynCall'}
+                    for record in records:
+                        if record['operation'] == 'DynErasure':
+                            slots = record['dyn']['targets']
+                            if ([(r['slot'], r['method'], r['default']) for r in slots] != [
+                                    (0, 'value', False), (1, 'advance', False), (2, 'offset', True)] or
+                                    [b['name'] for b in record['dyn']['bindings']] != ['Item']):
+                                errors.append('incorrect default or slot order')
                     if (document['schema'] != 'toka.semantic-evidence-view' or document['version'] != 2 or
                             document['result'] != 'passed' or
                             calls != {'value': (0, 'shared'), 'advance': (1, 'exclusive'), 'offset': (2, 'shared')} or
@@ -4725,6 +4747,24 @@ def candidate_022_receipt_errors(receipt, revision, label, target):
                     or provider.get('interface_sha256') != consumer.get('interface_sha256')
                     or provider.get('output_sha256') != consumer.get('provider_sha256')):
                 errors.append('0.22 source-hidden inputs differ: ' + level + ' ' + step)
+    return errors
+
+
+def replay_022_errors(row, summary, revision, label):
+    target = row.get('target')
+    proof = row.get('candidate_022')
+    errors = candidate_022_receipt_errors(proof, revision, label, target)
+    if errors:
+        return errors
+    # Paths change on replay. The bytes of the installed tools must not.
+    if target == OPTIONAL:
+        tools = summary['optional_targets'][OPTIONAL]['receipt']['sdk_identity']['tools']
+        qualified = {key: tools[key]['sha256'] for key in TOOLS}
+    else:
+        qualified = next((r['candidate_022']['tools'] for r in summary['reports']
+                          if r['target'] == target), None)
+    if qualified != proof['tools']:
+        errors.append('replayed tools differ from the qualified SDK')
     return errors
 
 
