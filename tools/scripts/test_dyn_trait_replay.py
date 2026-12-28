@@ -286,12 +286,73 @@ def tools(tokac):
         print("PASS navigation, formatter and evidence v1/v2", flush=True)
 
 
+def rejection_evidence(tokac):
+    from test_dyn_trait_semantics import MAIN as entry, READ, cases
+
+    programs = {name: (source, code) for name, source, code in cases()}
+    client = READ + """shape Client()
+impl Client {
+    pub fn accept(self, _r: dyn @Read<Item=u8>) {}
+}
+"""
+    value = "fn f(c: Client, x: Reader) { c.accept(x) }" + entry
+    programs["member"] = (client + value, "E04510")
+    programs["member positive"] = (client.replace("Item=u8", "Item=i32") + value, "")
+    programs["member forward"] = (client + "fn f(c: Client, x: View) { c.accept(x) }" + entry,
+                                  "E04510")
+    programs["sibling"] = (READ + "fn use(v: View, _ok: bool) -> i32 { return v.size() }\n"
+                          "fn f(x: Reader) -> i32 { return use(x, 1) }" + entry, "E04571")
+    controls = {
+        "member": "DynErasure", "member forward": "DynForward",
+        "read-only source": "DynErasure", "no upgrade": "DynForward",
+        "binding mismatch": "DynForward", "bound return": "DynFormation",
+        "unexpected marker": "DynErasure", "existing loan": "DynErasure",
+        "field": "DynFormation", "alias chain": "DynFormation",
+        "inferred array": "DynFormation", "unknown trait": "DynFormation",
+        "projection unbound alias": "DynFormation",
+        "wrong result": None, "sibling": None, "member positive": None,
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        for name, operation in controls.items():
+            source, code = programs[name]
+            (work / "main.tk").write_text(source)
+            def check(*flags):
+                return run(work, tokac, "--check-only", *flags, "main.tk", rc=int(bool(code)))
+            plain = check()
+            legacy = check("--semantic-evidence=json")
+            current = check("--semantic-evidence=v2")
+            require(plain.stderr == legacy.stderr == current.stderr and
+                    (not code or code.encode() in current.stderr), f"{name}: diagnostics changed")
+            require(not any("dyn" in r for r in json.loads(legacy.stdout)["records"]), "v1 changed")
+            records = decisions(current.stdout, work)
+            rejected = [r for r in records if r["decision"] == "Reject"]
+            if not operation:
+                expected = "DynCall" if name == "wrong result" else "DynErasure"
+                require(not rejected and any(r["operation"] == expected and r["decision"] == "Allow"
+                                             for r in records), f"{name}: unrelated rejection")
+                continue
+            require(len(rejected) == 1, (name, rejected))
+            failure = rejected[0]
+            facts = failure["dyn"]
+            loc = failure["primary_location"]
+            require(failure["operation"] == operation and facts["diagnostic"] == code and
+                    f":{loc['line']}:{loc['column']}".encode() in plain.stderr and
+                    not ({"owner", "targets"} & set(facts)), f"{name}: incorrect rejection facts")
+            if operation != "DynFormation":
+                require(facts["source"] == "x" and facts["source_location"]["line"] > 0,
+                        f"{name}: missing argument source")
+            if name == "bound return":
+                require(not any(r["decision"] == "Allow" for r in records), "return was admitted")
+    print("PASS scoped dyn rejections and unchanged diagnostics", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, type=Path)
     parser.add_argument("--previous-tokac", type=Path, help="compiler in a 0.21 source build")
     parser.add_argument("--output-receipt", type=Path)
-    parser.add_argument("--suite", choices=["all", "versions", "cache", "replay", "tools"], default="all")
+    parser.add_argument("--suite", choices=["all", "versions", "cache", "replay", "tools", "rejections"], default="all")
     args = parser.parse_args()
     bin_dir = args.build_dir.resolve() / "bin"
     tokac = bin_dir / ("tokac.exe" if os.name == "nt" else "tokac")
@@ -304,6 +365,8 @@ def main():
         replay(tokac)
     if args.suite in ("all", "tools"):
         tools(tokac)
+    if args.suite in ("all", "rejections"):
+        rejection_evidence(tokac)
     if args.output_receipt:
         data = dict(compiler=digest(tokac.read_bytes()), checks=CHECKS)
         if previous:

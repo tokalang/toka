@@ -14314,11 +14314,14 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
           isIndependentCedeTransfer, getLoc(Call->Args[i].get()), cedeParamLoc);
     }
     if (lacksHandleCapability || lacksPayloadCapability) {
+      const auto failureStart = DiagnosticEngine::records().size();
       error(Call->Args[i].get(),
             DiagID::ERR_SEMA_TYPE_MISMATCH_FOR_ARGUMENT_EXPECTED_GOT,
             std::to_string(i + 1),
             paramType ? diagnosticTypeName(paramType) : "capable argument",
             diagnosticTypeName(argType));
+      recordRejectedDynArgument(Call->Args[i].get(), argType, paramType,
+                                paramIsValueMutable, failureStart);
       if (lacksPayloadCapability) {
         DiagnosticEngine::report(
             getLoc(Call->Args[i].get()), DiagID::NOTE_GENERIC,
@@ -14629,17 +14632,8 @@ std::shared_ptr<toka::Type> Sema::checkCallExpr(CallExpr *Call) {
             DiagID::ERR_SEMA_TYPE_MISMATCH_FOR_ARGUMENT_EXPECTED_GOT,
             std::to_string(i + 1), diagnosticTypeName(paramType),
             diagnosticTypeName(argType));
-      if (SemanticEvidence::dynEnabled() && !m_D3SpeculativeCallDepth &&
-          !m_IsPrecomputingCaptures && paramType && paramType->typeKind == Type::DynTrait) {
-        DynArgumentPlan rejected;
-        rejected.Target = std::static_pointer_cast<DynTraitType>(paramType);
-        rejected.Source = argType;
-        rejected.Forwarded = argType && argType->typeKind == Type::DynTrait;
-        rejected.Writable = paramIsValueMutable;
-        rejected.Path = makeAccessPath(Call->Args[i].get());
-        SemanticEvidence::recordDyn(*rejected.Target, Call->Args[i]->Loc, failureStart,
-                                    nullptr, &rejected);
-      }
+      recordRejectedDynArgument(Call->Args[i].get(), argType, paramType,
+                                paramIsValueMutable, failureStart);
     } else if (paramType && argType && paramType->isShape() && argType->isRawPointer()) {
       auto shp = std::static_pointer_cast<toka::ShapeType>(paramType);
       if (shp->Name == "str") {

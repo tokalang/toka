@@ -2,6 +2,7 @@
 #include "toka/SemanticEvidence.h"
 #include "toka/DiagnosticEngine.h"
 #include "toka/SourceManager.h"
+#include "toka/PathUtils.h"
 #include "toka/AST.h"
 #include <llvm/Support/JSON.h>
 #include <algorithm>
@@ -694,9 +695,35 @@ void SemanticEvidence::recordDyn(const DynTraitType &view, SourceLocation loc,
 
 void SemanticEvidence::recordDynArguments(const Expr &expr, size_t start) {
   auto record = [&](const auto &call) {
-    for (const auto &[index, argument] : call.DynArguments)
-      if (argument.Target && index < call.Args.size())
-        recordDyn(*argument.Target, call.Args[index]->Loc, start, nullptr, &argument);
+    const auto &records = DiagnosticEngine::records();
+    for (const auto &[index, argument] : call.DynArguments) {
+      if (!argument.Target || index >= call.Args.size())
+        continue;
+      const auto loc = call.Args[index]->Loc;
+      // The expression's diagnostic range can also contain errors from
+      // sibling arguments. Attribute only an error on this argument.
+      size_t failure = records.size();
+      if (start < records.size()) {
+        const auto position = resolveLocation(loc);
+        const auto file = PathUtils::canonicalize(position.File);
+        for (size_t i = start; i < records.size(); ++i) {
+          const auto &diag = records[i];
+          if (diag.Level != DiagLevel::Error || diag.File != file ||
+              diag.Line != static_cast<int>(position.Line))
+            continue;
+          // The write marker on a variable is diagnosed immediately after
+          // its name. The AST location itself points to the first character.
+          const auto *var = dynamic_cast<const VariableExpr *>(call.Args[index].get());
+          const bool marker = var && var->IsValueMutable &&
+              diag.Column == static_cast<int>(position.Column + var->Name.size());
+          if (diag.Column == static_cast<int>(position.Column) || marker) {
+            failure = i;
+            break;
+          }
+        }
+      }
+      recordDyn(*argument.Target, loc, failure, nullptr, &argument);
+    }
   };
   if (auto *call = dynamic_cast<const CallExpr *>(&expr))
     record(*call);
