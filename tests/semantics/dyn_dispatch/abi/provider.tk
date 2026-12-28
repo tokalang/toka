@@ -17,3 +17,10 @@ impl Cursor@Transform {
         return Option<Input>::Some(self.n)
     }
 }
+
+auto drops# = 0:i32
+impl Cursor@Encap {
+    fn drop(self#) { drops = drops + 1 }
+}
+pub fn make() -> Cursor { return Cursor(n=4) }
+pub fn has_drops(expected: i32) -> bool { return drops == expected }

@@ -70,6 +70,10 @@ def inspect(name, ir):
                     re.search(r"call void @\w+_wide\(ptr sret\(%Wide\) .*?, i32 %self, i32 ", ir),
                     "scalar entry must preserve sret and trailing arguments")
     elif name in ("large", "abi"):
+        if name == "abi":
+            require(len(found) == 1, "binding order changed the table identity")
+            require([m.rsplit("_", 1)[1] for m in next(iter(found.values()))] == ["next", "map"],
+                    "the resource must have exactly the declared slots")
         require(re.search(r"call void %dyn.slot\w*\(ptr sret\(%Wide\).*?, ptr .*?, ptr ", ir),
                 "indirect wide return needs sret, self and captured argument")
         require(re.search(r"call void @\w+_(?:echo|map)\(ptr sret\(%Wide\).*?, ptr .*?, ptr ", ir),

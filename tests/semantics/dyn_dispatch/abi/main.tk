@@ -1,5 +1,5 @@
 import core/option::{Option}
-import provider::{@Transform, Cursor, Wide}
+import provider::{@Transform, Wide, make, has_drops}
 
 alias View = dyn @Transform<Output = Wide, Input = i32>
 fn next(v#: View) -> Option<i32> { return v#.next() }
@@ -12,15 +12,25 @@ fn relay(v#: View, x: Wide) -> Wide {
     return transform(v, x)
 }
 
-fn main() -> i32 {
-    auto cursor# = Cursor(n=4)
+fn exercise(early: bool, prior: i32) -> i32 {
+    auto cursor# = make()
     auto x = Wide(a=11:i64, b=22:i64, c=33:i64, d=44:i64)
     auto y = relay(cursor#, x)
+    if !has_drops(prior) { return 10 }
     if cursor.n != 5 { return 1 }
     if y.a != 11:i64 { return 2 }
     if y.b != 22:i64 { return 3 }
     if y.c != 33:i64 { return 4 }
     if y.d != 44:i64 { return 5 }
+    if early { return 0 }
     auto direct = cursor.map(x)
     return (y.c - direct.c) as i32
+}
+
+fn main() -> i32 {
+    if exercise(false, 0) != 0 { return 6 }
+    if !has_drops(1) { return 7 }
+    if exercise(true, 1) != 0 { return 8 }
+    if !has_drops(2) { return 9 }
+    return 0
 }
