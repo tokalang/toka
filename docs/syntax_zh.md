@@ -508,11 +508,28 @@ auto area = print_area(rect)
 
 通过 `dyn @Trait` 调用方法时，会经由 trait 接口动态派发。在定义模块之外，只有 trait 中的 `pub fn` 方法可以被调用。当前稳定的 trait object 语法是单个 trait facet，例如 `dyn @Shape`；`dyn @{A, B}` 不属于当前公开语法。动态闭包使用独立的 `dyn fn(...) -> T` 语法，不是 trait object。
 
-不是所有 trait 都能成为 `dyn @Trait`。1.0 规则是：trait object 必须能被擦除为固定的 receiver handle 与固定 vtable ABI。因此，带泛型参数的 trait、带关联类型的 trait、带泛型方法的 trait、以及方法签名中在非 receiver 位置使用 `Self` 的 trait，在 1.0 中不能作为 `dyn @Trait` 使用。
+同步借用形参可以显式绑定关联类型。每个关联项都必须按名绑定且只绑定一次，书写顺序不影响身份。
+解析透明别名、具体投影和泛型参数后，绑定类型必须与实现的关联定义精确相同。布局相同的不同名义类型仍然不同。
+右侧可写 `Reader@Read::Item` 这样的具体投影。遗漏、位置绑定、重复、未知名称和 `_` 都会被拒绝。
 
-Toka 1.0 也不支持 dynamic trait object 的关联类型绑定语法。`dyn
-@Readable<Item = i32>` 这类写法会被拒绝。1.0 阶段请改用具体泛型参数、不带关联类型的
-wrapper trait，或具体 adapter；显式绑定关联类型的 dyn object 设计推迟到 1.0 之后。
+```toka
+trait @Read {
+    type Item
+    pub fn read(self#) -> Item
+}
+
+alias Reader = dyn @Read<Item = i32>
+fn next(r#: Reader) -> i32 { return r#.read() }
+```
+
+只读形参可以调用 `self` 方法。可写形参还可以用显式接收者标记调用 `self#` 方法。
+转发视图时保留原始位置与权限，可以临时再借为只读，禁止把只读视图提升为可写。
+普通 dyn 形参也遵守这些接收者权限规则。
+
+绑定视图可用于同步自由函数、成员方法形参和透明别名。暂不支持存储、返回、捕获、显式转换为绑定视图、
+包裹或消费绑定视图。异步或泛型方法、消费型接收者、无接收者、在接收者外使用 `Self`、
+泛型 trait 和 `per type` 关联项均不允许借用型动态分派。前提约束只检查具体实现，不增加继承槽位。
+默认方法和显式重写共用声明槽。接口迁移见[兼容说明](compatibility_0.22.md)。
 
 Trait 约束必须使用 `@Trait` 表示单个 facet，使用 `@{Trait1, Trait2}` 表示 trait facet set。Trait facet set 内部使用裸 trait 名称，因为前导 `@` 已经把整个集合放入 trait 语境。
 

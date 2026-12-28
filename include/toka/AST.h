@@ -2664,6 +2664,9 @@ public:
   bool InterfaceTemplateBody = false; // deferred until a concrete instance qualifies
   bool InterfaceLocalBodyValidated = false;
   FunctionDecl *DefinitionBodyOwner = nullptr; // synthesized invoke's checked parent
+  // Derived default methods are reconstructed from the trait declaration.
+  const FunctionDecl *DefaultMethodOrigin = nullptr;
+  bool IsDefaultHelper = false;
   const FunctionDecl *InterfaceDefinitionOrigin = nullptr; // original definition of a clone
 
   bool IsVariadic = false;
@@ -2775,6 +2778,7 @@ public:
     n->NativeSyncFactory = NativeSyncFactory;
     n->ClosureReceiver = ClosureReceiver;
     n->TemplateOrigin = TemplateOrigin;
+    n->DefaultMethodOrigin = DefaultMethodOrigin;
     n->InterfaceDefinitionOrigin = InterfaceDefinitionOrigin ? InterfaceDefinitionOrigin : this;
     n->Stage0EnclosingGenericTypeNames = Stage0EnclosingGenericTypeNames;
     n->Loc = Loc;
@@ -3076,6 +3080,8 @@ class Module : public ASTNode {
 public:
   // Also covers types in uninstantiated bodies and source-hidden declarations.
   std::vector<TypeSyntaxPtr> DynTraitApplications;
+  // Lexically resolved source uses, including aliases and dormant signatures.
+  std::map<const DynTraitSyntax *, const TraitDecl *> DynTraitReferences;
   // Root uses include casts and dormant bodies that Sema may never instantiate.
   struct WrittenTypeUse {
     TypeSyntaxPtr Syntax;

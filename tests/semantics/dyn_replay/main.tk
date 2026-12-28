@@ -1,0 +1,24 @@
+import dep/api::{@Base, @Read as Local, inspect}
+shape Box<T>(x: T)
+impl<T> Box<T>@Base {}
+impl<T> Box<T>@Local {
+    type Item = T
+    pub fn get(self) -> Item { return self.x }
+}
+shape Other(x: i32)
+impl Other@Base {}
+impl Other@Local {
+    type Item = i32
+    pub fn get(self) -> Item { return self.x }
+    pub fn code(self) -> i32 { return 11 }
+}
+fn helper() -> i32 { return 17 }
+fn probe(x: dyn @Local<Item=i32>) -> i32 { return x.value() }
+fn main() -> i32 {
+    auto x = Box<i32>(x=35)
+    auto y = Other(x=31)
+    if probe(x) != 35 { return 1 }
+    if inspect(y) != 42 { return 2 }
+    if helper() != 17 { return 3 }
+    return inspect(x) - 42
+}

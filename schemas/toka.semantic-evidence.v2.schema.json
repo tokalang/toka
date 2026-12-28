@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toka-lang.org/schemas/toka.semantic-evidence.v2.schema.json",
+  "title": "Toka Public Semantic Evidence v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "version",
+    "records"
+  ],
+  "properties": {
+    "schema": {
+      "const": "toka.semantic-evidence"
+    },
+    "version": {
+      "const": 2
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/record"
+      }
+    }
+  },
+  "$defs": {
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "line",
+        "column"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule",
+        "operation",
+        "decision",
+        "reason",
+        "subject",
+        "origin",
+        "primary_location",
+        "origin_location"
+      ],
+      "properties": {
+        "rule": {
+          "type": "string",
+          "pattern": "^[A-Z]+(?:-[A-Z]+)*-[0-9]{3}$"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "Allow",
+            "Reject",
+            "ConservativeReject"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "primary_location": {
+          "$ref": "#/$defs/location"
+        },
+        "origin_location": {
+          "$ref": "#/$defs/location"
+        },
+        "dyn": {
+          "$ref": "#/$defs/dyn"
+        }
+      },
+      "if": {
+        "properties": {
+          "rule": {
+            "const": "DYN-DISPATCH-001"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "dyn"
+        ],
+        "properties": {
+          "operation": {
+            "enum": [
+              "DynFormation",
+              "DynErasure",
+              "DynForward",
+              "DynCall"
+            ]
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "dyn"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "DynForward",
+                  "DynCall"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "dyn": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "targets"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "dyn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trait",
+        "schema",
+        "bindings"
+      ],
+      "properties": {
+        "trait": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "type",
+              "name_location",
+              "type_location"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "name_location": {
+                "$ref": "#/$defs/location"
+              },
+              "type_location": {
+                "$ref": "#/$defs/location"
+              }
+            }
+          }
+        },
+        "diagnostic": {
+          "type": "string",
+          "pattern": "^E[0-9]+$"
+        },
+        "permission": {
+          "enum": [
+            "shared",
+            "exclusive"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "source_location": {
+          "$ref": "#/$defs/location"
+        },
+        "method": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "receiver_writable": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "type",
+              "transfer"
+            ],
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "transfer": {
+                "enum": [
+                  "borrow",
+                  "consume"
+                ]
+              }
+            }
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "member",
+              "source"
+            ],
+            "properties": {
+              "member": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "owner": {
+          "type": "string"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "slot",
+              "method",
+              "symbol",
+              "default"
+            ],
+            "properties": {
+              "slot": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "method": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": "string"
+              },
+              "default": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

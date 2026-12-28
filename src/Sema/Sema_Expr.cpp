@@ -1705,6 +1705,9 @@ std::shared_ptr<toka::Type> Sema::checkExpr(Expr *E) {
       attach(E->RawAddressViewFacts);
     }
   }
+  if (SemanticEvidence::dynEnabled() && !m_D3SpeculativeCallDepth &&
+      !m_IsPrecomputingCaptures)
+    SemanticEvidence::recordDynArguments(*E, expressionDiagnosticStart);
   if (finalSuccess && exactWrite) m_NullStorageBindings.clear();
   if (finalSuccess && (dynamic_cast<MatchExpr *>(E) || dynamic_cast<GuardExpr *>(E) ||
                        dynamic_cast<LoopExpr *>(E) || dynamic_cast<ForExpr *>(E)))
@@ -6469,12 +6472,15 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                        !argCapability.PayloadWritable ||
                        !argIntent.PayloadWrite);
                   if (lacksHandleCapability || lacksPayloadCapability) {
+                    const auto failureStart = DiagnosticEngine::records().size();
                     error(Met->Args[i].get(),
                           DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED,
                           std::to_string(i + 1),
                           expectedParamTy ? expectedParamTy->toString()
                                           : "capable argument",
                           argTy ? argTy->toString() : "unknown");
+                    recordRejectedDynArgument(Met->Args[i].get(), argTy, expectedParamTy,
+                                              param.IsValueMutable, failureStart);
                   }
                   validateCallArgumentMutSigil(Met->Args[i].get(),
                                                param.IsValueMutable, param.Name,
@@ -6574,9 +6580,12 @@ std::shared_ptr<toka::Type> Sema::checkExprImpl(Expr *E) {
                                !planDynArgument(Met->DynArguments, i, Met->Args[i].get(),
                                                 argTy, expectedParamTy,
                                                 FD->Args[i + 1].IsValueMutable)) {
+                        const auto failureStart = DiagnosticEngine::records().size();
                         error(Met->Args[i].get(), DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED, std::to_string(i + 1),
                               FD->Args[i + 1].Type == "usize" ? "usize" : expectedParamTy->toString(),
                               argTy->toString());
+                        recordRejectedDynArgument(Met->Args[i].get(), argTy, expectedParamTy,
+                                                  FD->Args[i + 1].IsValueMutable, failureStart);
                     } else if (expectedParamTy->isShape() && argTy->isRawPointer()) {
                         auto shp = std::static_pointer_cast<toka::ShapeType>(expectedParamTy);
                         if (shp->Name == "str") {

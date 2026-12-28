@@ -18,6 +18,11 @@
 
 namespace toka {
 
+class DynTraitType;
+class Expr;
+struct DynArgumentPlan;
+struct DynMethodPlan;
+
 enum class SemanticRuleID {
   PALCall001,
   PALBorrow001,
@@ -38,6 +43,7 @@ enum class SemanticRuleID {
   TKICache001,
   UnsafePub001,
   ErrorProp001,
+  DynDispatch001,
 };
 
 enum class SemanticOperation {
@@ -58,6 +64,10 @@ enum class SemanticOperation {
   ExecutionBoundaryArgument,
   InterfaceReplay,
   ErrorPropagation,
+  DynFormation,
+  DynErasure,
+  DynForward,
+  DynCall,
 };
 
 enum class SemanticDecision {
@@ -94,6 +104,8 @@ enum class SemanticReason {
   ExplicitErrorConversion,
   MissingErrorConversion,
   PartialMoveUnsupported,
+  DynContractSatisfied,
+  DynContractRejected,
 };
 
 struct SemanticEvidenceLocation {
@@ -114,6 +126,7 @@ struct SemanticDecisionRecord {
   std::string Origin;
   SemanticEvidenceLocation PrimaryLocation;
   SemanticEvidenceLocation OriginLocation;
+  std::string DynFacts;
 
   bool operator<(const SemanticDecisionRecord &rhs) const;
   bool operator==(const SemanticDecisionRecord &rhs) const;
@@ -463,7 +476,12 @@ public:
     bool Valid = false;
   };
 
-  static void enable(bool value);
+  static void enable(bool value, bool includeDyn = false);
+  static bool dynEnabled();
+  static void recordDyn(const DynTraitType &view, SourceLocation loc, size_t diagnosticStart,
+                        const DynMethodPlan *method = nullptr,
+                        const DynArgumentPlan *argument = nullptr);
+  static void recordDynArguments(const Expr &expr, size_t diagnosticStart);
   static bool isEnabled();
   static void enableCallTransferShadow(bool value);
   static bool isCallTransferShadowEnabled();
@@ -550,6 +568,7 @@ public:
 
 private:
   static bool Enabled;
+  static bool IncludeDyn;
   static bool CallTransferShadowEnabled;
   static bool GenericBodyCallQualificationEnabled;
   static bool CodeGenAuthorityEnabled;

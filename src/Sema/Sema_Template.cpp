@@ -411,6 +411,9 @@ void Sema::specializeTraitDefaults(
       continue;
     auto clone = method->clone();
     std::unique_ptr<FunctionDecl> fn(static_cast<FunctionDecl *>(clone.release()));
+    fn->DefaultMethodOrigin = method.get();
+    if (impl->TemplateOrigin && method->InterfaceTemplateBody)
+      fn->InterfaceLocalBody = true;
     if (owner) {
       bindings["Self"] = owner;
       std::set<std::string> morphic;

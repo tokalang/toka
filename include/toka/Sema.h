@@ -1550,6 +1550,9 @@ private:
   bool planDynArgument(std::map<size_t, DynArgumentPlan> &plans, size_t index,
                        Expr *arg, const std::shared_ptr<Type> &source,
                        const std::shared_ptr<Type> &target, bool writable);
+  void recordRejectedDynArgument(Expr *arg, const std::shared_ptr<Type> &source,
+                                 const std::shared_ptr<Type> &target, bool writable,
+                                 size_t diagnosticStart);
   bool validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc);
   std::shared_ptr<FunctionDecl> specializeDynMethod(
       const DynTraitType &view, const FunctionDecl &method);

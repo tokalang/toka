@@ -244,6 +244,9 @@ static std::string functionCodegenName(const Module &M,
                                        const FunctionDecl &fn) {
   if (!fn.GenericParams.empty())
     return genericFunctionCodegenName(M, fn);
+  if (fn.IsDefaultHelper && fn.Vis == Visibility::Private)
+    return "__toka_default_" + exactSymbolEncoding(
+        definitionIdentity(M, "toka.default-helper.v1;", fn.Name));
   return moduleScopedCodegenName(M, fn.Name);
 }
 
@@ -3902,6 +3905,26 @@ void Sema::declareGlobals(Module &M) {
     ms.Name = ms.Name.substr(0, dot);
   }
 
+  // A default can first be instantiated in a different module. Keep its
+  // lexical helpers distinct from same-spelled functions at the use site.
+  std::map<std::string, FunctionDecl *> helpers;
+  for (const auto &fn : M.Functions)
+    helpers.emplace(fn->Name, fn.get());
+  auto markHelpers = [&](auto &&self, const FunctionDecl &fn) -> void {
+    for (const auto &name : TKIExporter::inspectCheckedBody(fn).UnresolvedCalls) {
+      auto found = helpers.find(name);
+      if (found != helpers.end() && !found->second->IsDefaultHelper) {
+        found->second->IsDefaultHelper = true;
+        self(self, *found->second);
+      }
+    }
+  };
+  for (const auto &trait : M.Traits)
+    if (trait->GenericParams.empty())
+      for (const auto &method : trait->Methods)
+        if (method->Body && method->GenericParams.empty() && method->Effect == EffectKind::None)
+          markHelpers(markHelpers, *method);
+
   // 1. Register local Functions
   for (auto &Fn : M.Functions) {
     DeclarationLexicalScopes[Fn.get()] = &ms;
@@ -5184,13 +5207,6 @@ void Sema::registerGlobals(Module &M) {
         }
       }
 
-      // A template and its trait declared together can use the existing
-      // generic method body replay path, including a consumer-only owner.
-      if (!Impl->TraitName.empty()) {
-        auto *trait = findVisibleTraitDecl(Impl->TraitName, Impl->Loc);
-        if (trait && getDeclOwnerScope(trait) == getDeclOwnerScope(Impl.get()))
-          specializeTraitDefaults(Impl.get(), trait, nullptr, {});
-      }
       std::string baseName = genericImplKey(Impl->TypeName, Impl->Loc);
       GenericImplMap[baseName].push_back(Impl.get());
       
@@ -7127,7 +7143,8 @@ void Sema::checkFunction(FunctionDecl *Fn) {
       isWarningExempt = true;
     }
   }
-  if (!isWarningExempt) {
+  // A signature-only import has no parameter uses to inspect.
+  if (!isWarningExempt && Fn->Body) {
     for (auto const &[name, info] : CurrentScope->Symbols) {
       if (info.IsDeclaredMutable && !info.HasBeenMutated) {
         if (Type::stripMorphology(name) != "self") {
@@ -7277,6 +7294,25 @@ void Sema::checkImpl(ImplDecl *Impl) {
       return;
   }
 
+  // 1. Resolve Target Type (The "Self")
+  std::shared_ptr<toka::Type> SelfType = nullptr;
+
+  // Resolve the type name. Note: resolveType handles "Box<T>" if
+  // instantiated, or "Box" if we are inside a generic context (which we
+  // aren't yet for global impls). For now, let's assume we are checking
+  // concrete impls OR we are just setting up the scope for "Self" to alias to
+  // "TypeName".
+
+  // Create a Type Object for the Impl's Target
+  // We use Type::fromString but we might want to resolve aliases.
+  if (Impl->ResolvedOwner) {
+    auto exactSelf = std::make_shared<ShapeType>(Impl->ResolvedOwner->Name);
+    exactSelf->resolve(Impl->ResolvedOwner);
+    SelfType = exactSelf;
+  } else {
+    SelfType = resolveType(toka::Type::fromString(Impl->TypeName));
+  }
+
   if (!Impl->TraitName.empty()) {
     TraitDecl *TD = Impl->Loc.isValid()
                         ? findVisibleTraitDecl(Impl->TraitName, getLoc(Impl))
@@ -7292,7 +7328,9 @@ void Sema::checkImpl(ImplDecl *Impl) {
         TraitDecl *boundDecl = findVisibleTraitDecl(bound, TD->Loc);
         std::string canonicalBound = canonicalTraitName(bound, boundDecl);
         std::string implKey = resolvedTypeName + "@" + canonicalBound;
-        bool satisfied = ImplMap.count(implKey);
+        bool satisfied = boundDecl && boundDecl->GenericParams.empty()
+            ? hasOrdinaryDynImpl(DynTraitType({bound, TD->Loc, {}, boundDecl, {}}), SelfType)
+            : ImplMap.count(implKey);
 
         if (!satisfied && getTraitFamilyName(canonicalBound) == "Send") {
           auto typeObj = toka::Type::fromString(resolvedTypeName);
@@ -7314,25 +7352,6 @@ void Sema::checkImpl(ImplDecl *Impl) {
   }
 
   enterScope(); // Helper Scope for Self Injection
-
-  // 1. Resolve Target Type (The "Self")
-  std::shared_ptr<toka::Type> SelfType = nullptr;
-
-  // Resolve the type name. Note: resolveType handles "Box<T>" if
-  // instantiated, or "Box" if we are inside a generic context (which we
-  // aren't yet for global impls). For now, let's assume we are checking
-  // concrete impls OR we are just setting up the scope for "Self" to alias to
-  // "TypeName".
-
-  // Create a Type Object for the Impl's Target
-  // We use Type::fromString but we might want to resolve aliases.
-  if (Impl->ResolvedOwner) {
-    auto exactSelf = std::make_shared<ShapeType>(Impl->ResolvedOwner->Name);
-    exactSelf->resolve(Impl->ResolvedOwner);
-    SelfType = exactSelf;
-  } else {
-    SelfType = resolveType(toka::Type::fromString(Impl->TypeName));
-  }
 
   // 2. Define "Self" in the Scope
   if (SelfType) {
@@ -7359,7 +7378,23 @@ void Sema::checkImpl(ImplDecl *Impl) {
   for (auto &Method : Impl->Methods) {
     // Methods inside Impl are FunctionDecls.
     if (Method->DeferredJsonBody) continue;
-    checkFunction(Method.get());
+    if (Method->DefaultMethodOrigin) {
+      // Self and associated items are supplied by this impl. All other
+      // unqualified names belong to the trait's defining module.
+      auto *definition = getDeclOwnerScope(Method->DefaultMethodOrigin);
+      if (!definition) {
+        error(Method.get(), DiagID::ERR_GENERIC_SEMA, "missing trait default definition scope");
+        continue;
+      }
+      Scope lexical;
+      lexical.Symbols = definition->LexicalSymbols;
+      auto *parent = CurrentScope->Parent;
+      CurrentScope->Parent = &lexical;
+      checkFunction(Method.get());
+      CurrentScope->Parent = parent;
+    } else {
+      checkFunction(Method.get());
+    }
   }
 
   exitScope();

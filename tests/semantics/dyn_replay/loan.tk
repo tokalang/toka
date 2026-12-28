@@ -1,0 +1,12 @@
+trait @Access {
+    type Item
+    pub fn view(self) -> &Item <- self
+    pub fn add(self#, cede n: Item) -> Item
+}
+alias V = dyn @Access<Item=i32>
+fn borrow(r: V) -> &i32 <- r { return r.view() }
+fn write(r#: V) -> i32 {
+    auto n = 7:i32
+    return r#.add(cede n)
+}
+fn main() -> i32 { return 0 }

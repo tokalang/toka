@@ -56,6 +56,9 @@ private:
   std::string ToolchainNodeId;
   std::map<std::string, std::string> Overlays;
   std::unique_ptr<SourceManager> Sources;
+  // Checked ASTs refer to generic declarations allocated by their Sema
+  // pass. Share each registry only for the lifetime of those module revisions.
+  std::map<const Module *, std::shared_ptr<Module>> GenericRegistries;
   std::vector<std::unique_ptr<Module>> Modules;
   std::map<std::string, std::string> Fingerprints;
   std::map<std::string, std::vector<std::string>> Dependencies;

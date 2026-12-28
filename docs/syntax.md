@@ -603,12 +603,37 @@ auto area = print_area(rect)
 
 Method calls through `dyn @Trait` are dynamically dispatched through the trait interface. Outside the defining module, only `pub fn` methods in the trait are callable. The stable trait-object syntax is a single trait facet such as `dyn @Shape`; `dyn @{A, B}` is not part of the current public syntax. Dynamic closures use the separate `dyn fn(...) -> T` syntax.
 
-Not every trait can be used as `dyn @Trait`. The 1.0 rule is that a trait object must erase to a fixed receiver handle and a fixed vtable ABI. Therefore, generic traits, traits with associated types, traits with generic methods, and traits whose method signatures use `Self` outside the receiver position are not valid as `dyn @Trait` in 1.0.
+A synchronous borrowed parameter may bind associated types explicitly.
+Bind every declared item exactly once by name. Order does not affect identity.
+The implementation must supply the exact same types after transparent aliases
+and generic parameters are resolved. Nominal types remain distinct even if
+their layouts match. A concrete projection such as `Reader@Read::Item` is a
+valid binding value. Missing, positional, duplicate, unknown and `_` bindings
+are rejected.
 
-Toka 1.0 also does not support associated-type binding syntax on dynamic trait
-objects. Forms such as `dyn @Readable<Item = i32>` are rejected. Use a concrete
-generic parameter, a wrapper trait without associated types, or a concrete
-adapter until this is designed after 1.0.
+```toka
+trait @Read {
+    type Item
+    pub fn read(self#) -> Item
+}
+
+alias Reader = dyn @Read<Item = i32>
+fn next(r#: Reader) -> i32 { return r#.read() }
+```
+
+A shared parameter can call `self` methods. A writable parameter can also call
+`self#` methods with an explicit receiver marker. Forwarding an existing view
+preserves the original place and its authority. A temporary shared reborrow is
+allowed. A shared view cannot be upgraded. These receiver checks also apply
+to ordinary dyn parameters.
+
+Bound views are available on synchronous free functions and methods and in
+transparent aliases. Storing, returning, capturing, casting to, wrapping or
+consuming a bound view is unsupported. Async or generic methods, consuming
+receivers, missing receivers, non-receiver uses of `Self`, generic traits and
+`per type` items prevent borrowed dispatch. Prerequisites constrain the concrete
+implementation without adding inherited slots. A default and its override
+share one slot. See [interface compatibility](compatibility_0.22.md).
 
 Trait bounds must use `@Trait` for a single facet and `@{Trait1, Trait2}` for a trait facet set. The names inside a trait facet set are bare because the leading `@` places the whole set in trait context.
 

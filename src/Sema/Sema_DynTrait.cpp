@@ -15,6 +15,7 @@
 #include "toka/SemanticEvidence.h"
 #include "toka/SourceManager.h"
 #include <algorithm>
+#include <llvm/ADT/ScopeExit.h>
 #include <cctype>
 
 namespace toka {
@@ -42,6 +43,28 @@ bool anyTypeNode(const TypeSyntaxPtr &node, const Predicate &matches) {
       if (anyTypeNode(item.Value, matches))
         return true;
   return false;
+}
+
+const TypeSyntax *boundView(const TypeSyntaxPtr &syntax) {
+  const TypeSyntax *view = nullptr;
+  anyTypeNode(syntax, [&](const TypeSyntax &node) {
+    if (!node.Trait || node.Trait->Bindings.empty())
+      return false;
+    view = &node;
+    return true;
+  });
+  return view;
+}
+
+void recordRejectedCarrier(const TypeSyntax &node, SourceLocation loc, size_t start,
+                           const TraitDecl *declaration = nullptr) {
+  if (!SemanticEvidence::dynEnabled())
+    return;
+  auto view = std::static_pointer_cast<DynTraitType>(
+      Type::fromSyntax(std::make_shared<TypeSyntax>(node)));
+  if (declaration)
+    view->Trait.Declaration = declaration;
+  SemanticEvidence::recordDyn(*view, loc, start);
 }
 
 } // namespace
@@ -187,12 +210,14 @@ bool Sema::validDynCarrier(const std::shared_ptr<Type> &type, SourceLocation loc
   if (!m_HasBoundDyn || !type)
     return true;
   const auto syntax = type->toSyntax();
-  if (!anyTypeNode(syntax, [](const TypeSyntax &node) {
-        return node.Trait && !node.Trait->Bindings.empty();
-      }))
+  const auto *view = boundView(syntax);
+  if (!view)
     return true;
+  const auto start = DiagnosticEngine::records().size();
   DiagnosticEngine::report(loc, DiagID::ERR_GENERIC_SEMA,
       "a bound dyn view cannot be stored, returned, captured or wrapped");
+  if (!m_D3SpeculativeCallDepth && !m_IsPrecomputingCaptures)
+    recordRejectedCarrier(*view, loc, start);
   HasError = true;
   return false;
 }
@@ -207,25 +232,44 @@ bool Sema::checkDynTraitApplications(Module &M) {
       if (node.Trait && node.Trait->Bindings.empty()) {
         const auto &ref = *node.Trait;
         auto *trait = findVisibleTraitDecl(ref.Name, ref.NameLoc);
+        DynTraitType view({ref.Name, ref.NameLoc, {}, trait, {}});
+        const auto start = DiagnosticEngine::records().size();
         if (!trait) {
           DiagnosticEngine::report(ref.NameLoc, DiagID::ERR_UNDEFINED_TYPE, ref.Name);
           HasError = true;
           valid = false;
         } else {
-          DynTraitType view({ref.Name, ref.NameLoc, {}, trait, {}});
+          M.DynTraitReferences[&ref] = trait;
           const auto loc = use.DiagnosticLoc.isValid() ? use.DiagnosticLoc : ref.NameLoc;
           if (!validateDynTraitObjectSafety(view, loc))
             valid = false;
         }
+        SemanticEvidence::recordDyn(view, ref.NameLoc, start);
       }
       return false;
     });
   }
   if (!m_HasBoundDyn)
     return valid;
+  // A well-formed schema can still be illegal at this particular use.
+  // Delay Allow until the carrier has been checked, including through aliases.
+  std::map<SourceLocation, std::shared_ptr<DynTraitType>> pending;
   for (const auto &syntax : M.DynTraitApplications) {
     auto type = std::static_pointer_cast<DynTraitType>(Type::fromSyntax(syntax));
+    const auto start = DiagnosticEngine::records().size();
     auto resolved = resolveDynTraitType(type, true);
+    if (resolved)
+      M.DynTraitReferences[syntax->Trait.get()] = resolved->Trait.Declaration;
+    auto formation = llvm::make_scope_exit([&] {
+      if (!SemanticEvidence::dynEnabled())
+        return;
+      const auto &records = DiagnosticEngine::records();
+      if (resolved && std::none_of(records.begin() + start, records.end(),
+              [](const auto &d) { return d.Level == DiagLevel::Error; }))
+        pending.emplace(syntax->Trait->NameLoc, resolved);
+      else
+        SemanticEvidence::recordDyn(resolved ? *resolved : *type, syntax->Trait->NameLoc, start);
+    });
     if (!resolved || !validateDynTraitObjectSafety(*resolved, syntax->Trait->NameLoc)) {
       valid = false;
       continue;
@@ -280,8 +324,21 @@ bool Sema::checkDynTraitApplications(Module &M) {
         }))
       continue;
     auto expanded = bindGenericSourceTypeSyntax(use, written.TypeParameters, &M, true);
-    if (!expanded || !anyTypeNode(expanded, isBound))
+    const auto *view = boundView(expanded);
+    if (!view)
       continue;
+    const auto carrierStart = DiagnosticEngine::records().size();
+    auto rejectUse = [&] {
+      valid = false;
+      if (!SemanticEvidence::dynEnabled())
+        return;
+      auto known = pending.find(view->Trait->NameLoc);
+      recordRejectedCarrier(*view, use->Begin, carrierStart,
+          known == pending.end() ? nullptr : known->second->Trait.Declaration);
+      // An expanded alias refers to a separate, valid declaration.
+      if (const auto *writtenView = boundView(use))
+        pending.erase(writtenView->Trait->NameLoc);
+    };
     if (isBound(*expanded) && allowed.count(use->Begin)) {
       // The outer view is admitted, but expanding an item alias or an
       // enclosing generic alias can reveal a second, nested view.
@@ -289,11 +346,11 @@ bool Sema::checkDynTraitApplications(Module &M) {
         // An alias application may have supplied a concrete subject.
         if (!use->Trait && valid &&
             !normalizeDynBinding(item.Value, written.TypeParameters, true))
-          valid = false;
+          rejectUse();
         if (anyTypeNode(item.Value, isBound)) {
           DiagnosticEngine::report(use->Begin, DiagID::ERR_GENERIC_SEMA,
                                    "a bound dyn view cannot be an associated item");
-          valid = false;
+          rejectUse();
           break;
         }
       }
@@ -301,8 +358,10 @@ bool Sema::checkDynTraitApplications(Module &M) {
     }
     DiagnosticEngine::report(use->Begin, DiagID::ERR_GENERIC_SEMA,
         "bound dyn is only supported as a synchronous borrowed parameter or transparent alias");
-    valid = false;
+    rejectUse();
   }
+  for (const auto &[loc, view] : pending)
+    SemanticEvidence::recordDyn(*view, loc, DiagnosticEngine::records().size());
   if (!valid)
     HasError = true;
   return valid;
@@ -334,10 +393,14 @@ bool Sema::validateSpecializedDynFormal(const TypeSyntaxPtr &syntax) {
   if (!syntax->Trait && (!head || !TypeAliasMap.count(head->Text)))
     return true;
   auto formal = bindGenericSourceTypeSyntax(syntax, {}, CurrentModule, true);
-  if (formal && formal->Trait)
+  if (formal && formal->Trait) {
+    const auto start = DiagnosticEngine::records().size();
     for (const auto &item : formal->Trait->Bindings)
-      if (!normalizeDynBinding(item.Value, {}, true))
+      if (!normalizeDynBinding(item.Value, {}, true)) {
+        recordRejectedCarrier(*formal, syntax->Begin, start);
         return false;
+      }
+  }
   return true;
 }
 
@@ -461,6 +524,24 @@ const ImplDecl *Sema::matchDynImpl(const DynTraitType &target,
       return nullptr;
   }
   return impl;
+}
+
+// A failed compatibility or authority check never publishes a lowering plan.
+// Keep its diagnostic local to this argument and do not infer a runtime target.
+void Sema::recordRejectedDynArgument(Expr *arg, const std::shared_ptr<Type> &source,
+                                     const std::shared_ptr<Type> &target,
+                                     bool writable, size_t diagnosticStart) {
+  if (!SemanticEvidence::dynEnabled() || m_D3SpeculativeCallDepth ||
+      m_IsPrecomputingCaptures || !target || target->typeKind != Type::DynTrait)
+    return;
+  DynArgumentPlan rejected;
+  rejected.Target = std::static_pointer_cast<DynTraitType>(target);
+  rejected.Source = source;
+  rejected.Forwarded = source && source->typeKind == Type::DynTrait;
+  rejected.Writable = writable;
+  rejected.Path = makeAccessPath(arg);
+  SemanticEvidence::recordDyn(*rejected.Target, arg->Loc, diagnosticStart,
+                              nullptr, &rejected);
 }
 
 bool Sema::planDynArgument(std::map<size_t, DynArgumentPlan> &plans,
@@ -697,6 +778,10 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
           plan->Writable = write;
           auto receiver = makeAccessPath(Met->Object.get());
           plan->Receiver = canonicalizeAccessPath(receiver);
+          auto dispatch = llvm::make_scope_exit([&] {
+            if (!m_D3SpeculativeCallDepth && !m_IsPrecomputingCaptures)
+              SemanticEvidence::recordDyn(*view, Met->Loc, dynamicDiagnosticStart, plan.get());
+          });
           auto receiverOp = write ? PALOperationClass::ExclusivePayloadBorrow
                                   : PALOperationClass::SharedPayloadBorrow;
           if (write) {
@@ -942,12 +1027,16 @@ std::shared_ptr<Type> Sema::checkDynTraitCall(
                       expectedTy->IsNullable ? "?" : "*", "value");
               } else if (!methodArgumentCompatible(expectedTy, argTy) ||
                          !planDynArgument(Met->DynArguments, i, actual, argTy,
-                                          expectedTy, param.IsValueMutable))
+                                          expectedTy, param.IsValueMutable)) {
+                const auto failureStart = DiagnosticEngine::records().size();
                 error(Met->Args[i].get(),
                       DiagID::ERR_SEMA_TYPE_MISMATCH_IN_METHOD_ARGUMENT_EXPECTED,
                       std::to_string(i + 1),
                       M->Args[i + 1].Type == "usize" ? "usize" : expectedTy->toString(),
                       argTy->toString());
+                recordRejectedDynArgument(actual, argTy, expectedTy,
+                                          param.IsValueMutable, failureStart);
+              }
             }
             if (!pendingDynamicCedes.empty()) {
               const auto &records = DiagnosticEngine::records();

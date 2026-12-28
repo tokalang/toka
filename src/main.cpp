@@ -135,6 +135,7 @@ void printHelp() {
       << "                                  Emit local object-bound Outcome "
          "attestations into .tki.tsm\n"
       << "  --explain[=json] <code>         Explain a diagnostic code\n"
+      << "  --semantic-evidence=v2          Include structured dyn decisions\n"
       << "  --semantic-evidence=json        Emit public semantic evidence v1\n"
       << "  --cede-obligations=json         Emit frozen RC8 cede evidence v1 "
          "replay\n"
@@ -840,6 +841,7 @@ int main(int argc, char **argv) {
   bool dumpAssignmentStats = false;
   bool dumpHandleSurfaceStats = false;
   bool dumpSemanticEvidence = false;
+  bool dumpDynEvidence = false;
   bool dumpCedeObligations = false;
   bool dumpCedeObligationsV2 = false;
   bool dumpCallTransferShadow = false;
@@ -1026,6 +1028,8 @@ int main(int argc, char **argv) {
       dumpAssignmentStats = true;
     } else if (arg == "--dump-handle-surface-stats=json") {
       dumpHandleSurfaceStats = true;
+    } else if (arg == "--semantic-evidence=v2") {
+      dumpSemanticEvidence = dumpDynEvidence = true;
     } else if (arg == "--semantic-evidence=json" ||
                arg == "--dump-semantic-evidence=json") {
       dumpSemanticEvidence = true;
@@ -1641,7 +1645,7 @@ int main(int argc, char **argv) {
   toka::SemanticEvidence::enable(
       dumpSemanticEvidence || dumpCedeObligations || dumpCallTransferShadow ||
       dumpNonCallTransferShadow || dumpCapabilities || dumpTodoGoals ||
-      dumpConditionalFacts || stage0CodeGenAuthority);
+      dumpConditionalFacts || stage0CodeGenAuthority, dumpDynEvidence);
   toka::SemanticEvidence::enableCallTransferShadow(dumpCallTransferShadow ||
                                                    stage0CodeGenAuthority);
   toka::SemanticEvidence::enableGenericBodyCallQualification(
@@ -1851,6 +1855,10 @@ int main(int argc, char **argv) {
         llvm::outs() << "      \"target_triple\": \"" << escapeJsonString(toka::Parser::TargetTriple) << "\",\n";
         llvm::outs() << "      \"compiler_version\": \"" << TOKA_COMPILER_INTERFACE_VERSION << "\",\n";
         llvm::outs() << "      \"interface_version\": \"" << TOKA_INTERFACE_FORMAT_VERSION << "\",\n";
+        llvm::outs() << "      \"language_epoch\": \"" << toka::getActiveLanguageEpoch() << "\",\n";
+        llvm::outs() << "      \"encap_epoch\": \"" << toka::getActiveEncapEpoch() << "\",\n";
+        llvm::outs() << "      \"local_body_policy\": \"" << TOKA_LOCAL_BODY_POLICY << "\",\n";
+        llvm::outs() << "      \"replay_surface_hash\": \"" << escapeJsonString(info.ReplaySurfaceHash) << "\",\n";
         llvm::outs() << "      \"source_hash\": \"" << escapeJsonString(info.SourceHash) << "\",\n";
         llvm::outs() << "      \"content_hash\": \"" << escapeJsonString(info.ContentHash) << "\",\n";
         llvm::outs() << "      \"memory_evidence_status\": \""
@@ -1990,6 +1998,8 @@ int main(int argc, char **argv) {
       if (!(emitInterface && ast->IsRootModule && !ast->IsInterface) &&
           !(ast->IsInterface && ast->HasLocalBodyPolicy)) continue;
       for (auto &fn : ast->Functions) snapshot(fn.get());
+      for (auto &trait : ast->Traits)
+        for (auto &fn : trait->Methods) snapshot(fn.get());
       for (auto &impl : ast->Impls)
         if (impl->GenericParams.empty())
           for (auto &fn : impl->Methods) snapshot(fn.get());

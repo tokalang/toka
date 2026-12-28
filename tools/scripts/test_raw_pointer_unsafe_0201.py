@@ -1589,13 +1589,13 @@ fn main() -> i32 {
         )
     )
 
-    def rehash_021_tki(tki_text: str) -> str:
+    def rehash_current_tki(tki_text: str) -> str:
         _, sep, decls = tki_text.partition("\n\n")
         assert sep == "\n\n", "Expected metadata/declaration separator in .tki"
         h = 14695981039346656037
         hash_input = (
             "// @local_body_policy checked-local-v2\n"
-            "// @language_epoch 0.21\n"
+            "// @language_epoch 0.22\n"
             "// @encap_epoch 0.19\n"
             + decls
         )
@@ -1612,11 +1612,11 @@ fn main() -> i32 {
     tki4b1_dir = tki4_dir / "TKI4b_01_new_identity_generic_body_rejected_e0625"
     tki4b1_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(seed_dir / "legacy_leak.o", tki4b1_dir / "legacy_leak.o")
-    tki4b1_text = rehash_021_tki(
+    tki4b1_text = rehash_current_tki(
         v0200_legacy_leak_tki
-        .replace("// @meta compiler_version: 0.20.0-1", "// @meta compiler_version: 0.21.0-1")
+        .replace("// @meta compiler_version: 0.20.0-1", "// @meta compiler_version: 0.22.0-1")
         .replace("// @meta local_body_policy: checked-local-v1", "// @meta local_body_policy: checked-local-v2")
-        .replace("// @meta language_epoch: 0.20", "// @meta language_epoch: 0.21")
+        .replace("// @meta language_epoch: 0.20", "// @meta language_epoch: 0.22")
     )
     (tki4b1_dir / "legacy_leak.tki").write_text(tki4b1_text, encoding="utf-8", newline="\n")
 
@@ -1639,7 +1639,7 @@ fn main() -> i32 {
             False,
             "E0625",
             "E0901",
-            "Current 0.21.0 identity + unchecked generic body passes header check (no E0901) and rejected by Sema replay with E0625 even when caller is in unsafe",
+            "Current 0.22.0 identity + unchecked generic body passes header check (no E0901) and rejected by Sema replay with E0625 even when caller is in unsafe",
         )
     )
 
@@ -1647,11 +1647,11 @@ fn main() -> i32 {
     tki4b2_dir = tki4_dir / "TKI4b_02_new_identity_local_body_rejected_e0625"
     tki4b2_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(seed_dir / "legacy_leak.o", tki4b2_dir / "legacy_local.o")
-    v0200_legacy_local_tki = rehash_021_tki(f"""// @meta compiler_version: 0.21.0-1
+    v0200_legacy_local_tki = rehash_current_tki(f"""// @meta compiler_version: 0.22.0-1
 // @meta local_body_policy: checked-local-v2
 // @meta local_body_definitions: f/0,f/1
 // @meta format_version: 7
-// @meta language_epoch: 0.21
+// @meta language_epoch: 0.22
 // @meta encap_epoch: 0.19
 // @meta replay_surface_hash: 0000000000000000
 // @meta target_triple: {host_triple}

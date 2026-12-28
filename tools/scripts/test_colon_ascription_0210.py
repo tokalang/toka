@@ -84,7 +84,7 @@ def fnv1a_hash(text: str) -> str:
 
 
 def rehash_tki(tki_text: str, include_local_policy: bool = True, policy: str = "checked-local-v2",
-               language_epoch: str = "0.21", encap_epoch: str = "0.19") -> str:
+               language_epoch: str = "0.22", encap_epoch: str = "0.19") -> str:
     _, sep, decls = tki_text.partition("\n\n")
     assert sep == "\n\n", f"Expected metadata separator in .tki:\n{tki_text}"
     prefix = ""
@@ -957,9 +957,9 @@ fn main() -> i32 {
     results.append(run_tki_case(
         tokac, tki_root / "d1a_v0200", "g6_d1a_stale_0200", "mod",
         seed_tki
-        .replace("// @meta compiler_version: 0.21.0-1", "// @meta compiler_version: 0.20.0-1")
+        .replace("// @meta compiler_version: 0.22.0-1", "// @meta compiler_version: 0.20.0-1")
         .replace("// @meta local_body_policy: checked-local-v2", "// @meta local_body_policy: checked-local-v1")
-        .replace("// @meta language_epoch: 0.21", "// @meta language_epoch: 0.20"),
+        .replace("// @meta language_epoch: 0.22", "// @meta language_epoch: 0.20"),
         consumer_src, "E0901",
         "Defense 1: stale 0.20.0-1 / epoch 0.20 rejected with E0901",
     ))
@@ -968,9 +968,9 @@ fn main() -> i32 {
     results.append(run_tki_case(
         tokac, tki_root / "d1b_v0201", "g6_d1b_stale_0201", "mod",
         seed_tki
-        .replace("// @meta compiler_version: 0.21.0-1", "// @meta compiler_version: 0.20.1-1")
+        .replace("// @meta compiler_version: 0.22.0-1", "// @meta compiler_version: 0.20.1-1")
         .replace("// @meta local_body_policy: checked-local-v2", "// @meta local_body_policy: checked-local-v1-0201")
-        .replace("// @meta language_epoch: 0.21", "// @meta language_epoch: 0.20"),
+        .replace("// @meta language_epoch: 0.22", "// @meta language_epoch: 0.20"),
         consumer_src, "E0901",
         "Defense 1: stale 0.20.1-1 / checked-local-v1-0201 rejected with E0901",
     ))
@@ -978,8 +978,8 @@ fn main() -> i32 {
     # Defense 1c: compiler_version: any + valid hash + stale language_epoch: 0.20
     d1c_tki = rehash_tki(
         seed_tki
-        .replace("// @meta compiler_version: 0.21.0-1", "// @meta compiler_version: any")
-        .replace("// @meta language_epoch: 0.21", "// @meta language_epoch: 0.20"),
+        .replace("// @meta compiler_version: 0.22.0-1", "// @meta compiler_version: any")
+        .replace("// @meta language_epoch: 0.22", "// @meta language_epoch: 0.20"),
         include_local_policy=True,
         policy="checked-local-v2",
         language_epoch="0.20",
@@ -990,27 +990,27 @@ fn main() -> i32 {
         "Defense 1: compiler_version: any + stale language_epoch: 0.20 rejected with E0901",
     ))
 
-    # Defense 2: compiler_version: any + epoch 0.21 + legacy replay hash (no local_body_policy line in hash)
+    # Defense 2: compiler_version: any + epoch 0.22 + legacy replay hash (no local_body_policy line in hash)
     d2_tki = rehash_tki(
-        seed_tki.replace("// @meta compiler_version: 0.21.0-1", "// @meta compiler_version: any"),
+        seed_tki.replace("// @meta compiler_version: 0.22.0-1", "// @meta compiler_version: any"),
         include_local_policy=False,
-        language_epoch="0.21",
+        language_epoch="0.22",
     )
     results.append(run_tki_case(
         tokac, tki_root / "d2_legacy_hash", "g6_d2_legacy_hash", "mod",
         d2_tki, consumer_src, "E0901",
-        "Defense 2: compiler_version: any + 0.21 + legacy hash without checked-local-v2 prefix rejected with E0901",
+        "Defense 2: compiler_version: any + 0.22 + legacy hash without checked-local-v2 prefix rejected with E0901",
     ))
 
-    # Defense 3a: valid 0.21.0-1 + 0.21 + valid hash + executable FunctionDecl body, missing local_body_policy/definitions
+    # Defense 3a: valid 0.22.0-1 + 0.22 + valid hash + executable FunctionDecl body, missing local_body_policy/definitions
     d3a_tki = re.sub(r"// @meta local_body_(?:policy|definitions): [^\n]*\n", "", seed_tki)
     results.append(run_tki_case(
         tokac, tki_root / "d3a_missing_policy", "g6_d3a_missing_policy", "mod",
         d3a_tki, consumer_src, "E0901",
-        "Defense 3: valid 0.21.0-1 identity + body without local_body_policy rejected with E0901",
+        "Defense 3: valid 0.22.0-1 identity + body without local_body_policy rejected with E0901",
     ))
 
-    # Defense 3b: valid 0.21.0-1 + 0.21 + valid hash + executable body f/0 not registered in local_body_definitions
+    # Defense 3b: valid 0.22.0-1 + 0.22 + valid hash + executable body f/0 not registered in local_body_definitions
     d3b_tki = re.sub(r"// @meta local_body_definitions: [^\n]*", "// @meta local_body_definitions: f/1", seed_tki)
     results.append(run_tki_case(
         tokac, tki_root / "d3b_unregistered_body", "g6_d3b_unregistered_body", "mod",
