@@ -35,6 +35,12 @@ rejects missing, duplicate or unregistered material. An edited body or
 signature changes the replay surface hash. The build plan also checks resolver
 coordinates, selected dependencies, epochs and the generated interface digest.
 
+A helper called through an import alias follows the same dependency rules.
+A signature and a linkable object alone cannot qualify a helper needed by a
+consumer-instantiated default. The consumer must be able to recheck its
+retained body. Missing material is rejected with E0406. An imported generic
+helper whose checked template is available can be specialized locally.
+
 ## Reproduction
 
 The [replay example](../tests/semantics/dyn_replay) includes a re-export,
