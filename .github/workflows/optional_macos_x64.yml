@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TAG_NAME" =~ ^v0\.(12|13)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$TAG_NAME" =~ ^v0\.(12|13|22)\.(0|[1-9][0-9]*)$ ]]
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           test -z "$(git status --porcelain --untracked-files=no)"
           brew install cmake ninja llvm@20 lld@20 zstd openssl@3
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           profile=(-DCMAKE_BUILD_TYPE=Release)
-          if [[ "$TAG_NAME" == v0.13.* ]]; then
+          if [[ "$TAG_NAME" == v0.13.* || "$TAG_NAME" == v0.22.* ]]; then
             profile+=(-DBUILD_TESTING=OFF)
           fi
           cmake -S . -B build -G Ninja \

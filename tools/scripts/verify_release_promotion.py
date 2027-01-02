@@ -13,7 +13,7 @@ except ModuleNotFoundError:
 
 
 TARGETS = ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64")
-TAG = re.compile(r"v0\.(?:11|12|13|14|15|16|17|18|19|20|21)\.(?:0|[1-9][0-9]*)\Z")
+TAG = re.compile(r"v0\.(?:11|12|13|14|15|16|17|18|19|20|21|22)\.(?:0|[1-9][0-9]*)\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -64,7 +64,7 @@ def validate(args, observed=None):
         if not SHA.fullmatch(args.candidate_sha):return ['invalid candidate SHA']
         return validate_promotion(args,observed)
     if not TAG.fullmatch(args.tag_name):
-        errors.append("tag is not a canonical v0.11.x release")
+        errors.append("tag is not a supported canonical release label")
     if not SHA.fullmatch(args.candidate_sha):
         errors.append("candidate SHA is invalid")
     if args.qualification_run_id <= 0 or args.replay_run_id <= 0:

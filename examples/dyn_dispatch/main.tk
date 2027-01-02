@@ -1,0 +1,19 @@
+import ./provider::{Meter, @Counter as Count}
+
+alias View = dyn @Count<Item=i32>
+
+fn inspect(v: View) -> i32 {
+    return v.value() + v.offset()
+}
+
+fn run(v#: View) -> i32 {
+    auto before = inspect(v)
+    return before + v#.advance(3)
+}
+
+fn main() -> i32 {
+    auto meter# = Meter<i32>(sample=32, ticks=0)
+    if run(meter#) != 42 { return 1 }
+    if meter.ticks != 3 { return 2 }
+    return inspect(meter) - 39
+}

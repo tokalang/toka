@@ -69,10 +69,14 @@ def inspect(name, ir):
             require(slots[1].endswith("_wide.dyn.scalar") and
                     re.search(r"call void @\w+_wide\(ptr sret\(%Wide\) .*?, i32 %self, i32 ", ir),
                     "scalar entry must preserve sret and trailing arguments")
-    elif name == "large":
+    elif name in ("large", "abi"):
+        if name == "abi":
+            require(len(found) == 1, "binding order changed the table identity")
+            require([m.rsplit("_", 1)[1] for m in next(iter(found.values()))] == ["next", "map"],
+                    "the resource must have exactly the declared slots")
         require(re.search(r"call void %dyn.slot\w*\(ptr sret\(%Wide\).*?, ptr .*?, ptr ", ir),
                 "indirect wide return needs sret, self and captured argument")
-        require(re.search(r"call void @\w+_echo\(ptr sret\(%Wide\).*?, ptr .*?, ptr ", ir),
+        require(re.search(r"call void @\w+_(?:echo|map)\(ptr sret\(%Wide\).*?, ptr .*?, ptr ", ir),
                 "direct wide return ABI differs")
     elif name == "once":
         for fn in ("make", "next"):
@@ -90,6 +94,9 @@ def inspect(name, ir):
 
 
 def modules(name):
+    if name == "abi":
+        return [("provider", (FIXTURES / "abi/provider.tk").read_text())], (
+            FIXTURES / "abi/main.tk").read_text()
     if name == "visible":
         provider = TESTS / "import_test/dyn_visibility_lib.tk"
         main = (TESTS / "pass/dyn_trait_cross_module_visibility.tk").read_text()
@@ -111,7 +118,7 @@ def main():
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--output-receipt", type=Path)
     args = parser.parse_args()
-    tokac = args.build_dir.resolve() / "bin/tokac"
+    tokac = args.build_dir.resolve() / "bin" / ("tokac.exe" if os.name == "nt" else "tokac")
     env = {k: v for k, v in os.environ.items() if not k.startswith("TOKA_")}
     env.update(TOKA_LIB=str(ROOT / "lib"), TOKA_USE_LIB_CACHE="0")
     checks = []
@@ -140,9 +147,11 @@ def main():
                     shutil.copyfile(build / (unit + suffix), work / (unit + suffix))
                 objects.append(unit + ".o")
             require(not (build / file).exists(), "provider source still available")
+        compile_in(work, "--check-only", "main.tk")
+        compile_in(work, "-c", "main.tk", "-o", "main.o")
+        compile_in(work, "--emit-llvm", "main.tk", "-o", "main.ll")
+        ir = (work / "main.ll").read_text()
         if opt == "-O0":
-            compile_in(work, "--emit-llvm", "main.tk", "-o", "main.ll")
-            ir = (work / "main.ll").read_text()
             layouts["main"] = inspect(name, ir)
             if mode == "hidden" and name == "multi":
                 a, b = layouts["first"], layouts["second"]
@@ -151,8 +160,12 @@ def main():
             if mode == "hidden" and name != "multi":
                 require(not layouts["provider"] and layouts["main"], "table emitted in wrong module")
         binary = work / ("run.exe" if os.name == "nt" else "run")
+        linked_interfaces = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                             for p in work.glob("*.tki")}
         compile_in(work, "main.tk", *objects, "-o", str(binary))
         subprocess.run([binary], cwd=work, env=env, check=True, timeout=30)
+        artifacts = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in work.iterdir()
+                     if p.suffix in (".tk", ".tki", ".ll", ".o") or p == binary}
         if name == "default" and mode == "hidden" and opt == "-O0":
             # A consumer-only instantiation cannot use stale method material.
             interface = work / "provider.tki"
@@ -163,7 +176,10 @@ def main():
                                       cwd=work, env=env, capture_output=True, timeout=90)
             require(rejected.returncode == 1 and b"E0901" in rejected.stderr and
                     not (work / "bad.o").exists(), "accepted a stale generic method body")
-        checks.append(dict(name=name, mode=mode, optimization=opt, exit=0, tables=layouts))
+        require(all(artifacts.get(file) == digest for file, digest in linked_interfaces.items()),
+                "receipt does not match the interfaces used for linking")
+        checks.append(dict(name=name, mode=mode, optimization=opt, exit=0,
+                           tables=layouts, artifacts=artifacts))
         print("PASS", name, mode, opt, flush=True)
 
     for opt in ("-O0", "-O2"):
@@ -171,7 +187,7 @@ def main():
             with tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 run(name, "local", (FIXTURES / (name + ".tk")).read_text())
-        for name in ("visible", "generic", "default", "multi"):
+        for name in ("abi", "visible", "generic", "default", "multi"):
             imports, source = modules(name)
             for mode in ("source", "hidden"):
                 with tempfile.TemporaryDirectory() as tmp:

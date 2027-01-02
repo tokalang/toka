@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-w")
 endif()
 
-project(TokaCompiler VERSION 0.21.0 LANGUAGES C CXX)
+project(TokaCompiler VERSION 0.22.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CTest)
 # Keep ordinary reconfiguration on the version declared above.  A cached
@@ -1016,6 +1016,16 @@ install(FILES "${TOKA_RUNTIME_OBJECT}"
 install(PROGRAMS "${CMAKE_SOURCE_DIR}/tools/scripts/toka_build.py"
                  "${CMAKE_SOURCE_DIR}/tools/scripts/semantic_diff_preview.py"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/toka/lib/toolchain")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/examples/dyn_dispatch"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/toka/examples")
+install(FILES docs/compatibility_0.22.md docs/semantic_evidence_v1.md
+              docs/semantic_evidence_v2.md docs/release_notes_v0.22.0.md
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/toka/docs")
+install(FILES schemas/toka.semantic-evidence.v1.schema.json
+              schemas/toka.semantic-evidence-view.v1.schema.json
+              schemas/toka.semantic-evidence.v2.schema.json
+              schemas/toka.semantic-evidence-view.v2.schema.json
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/toka/schemas")
 install(FILES README.md README_zh.md LICENSE
               "${CMAKE_SOURCE_DIR}/docs/ai_completion_card.md"
     DESTINATION "${CMAKE_INSTALL_DOCDIR}")

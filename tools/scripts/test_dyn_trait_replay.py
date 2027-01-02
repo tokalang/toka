@@ -160,6 +160,24 @@ def decisions(document, work):
     return records
 
 
+def package_visibility(tokac):
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        command = package(work, tokac)
+        facet = work / "pkg/facet.tk"
+        facet.write_text("pub trait @Access {\n    type Item\n"
+                         "    pkg fn package_only(self) -> Item\n}\n")
+        (work / "main.tk").write_text(
+            "import dep/facet::{@Access as View}\n"
+            "fn read(v: dyn @View<Item=i32>) -> i32 { return v.package_only() }\n"
+            "fn main() -> i32 { return 0 }\n")
+        reject(work, command, "main.tk", "E0437")
+        run(work, *command, "-c", "--emit-interface", facet, "-o", facet.with_suffix(".o"))
+        facet.unlink()
+        reject(work, command, "main.tk", "E0437")
+        print("PASS cross-package method visibility with and without source", flush=True)
+
+
 def replay(tokac):
     for opt in ("-O0", "-O2"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -362,6 +380,7 @@ def main():
     if args.suite in ("all", "cache"):
         cache(tokac)
     if args.suite in ("all", "replay"):
+        package_visibility(tokac)
         replay(tokac)
     if args.suite in ("all", "tools"):
         tools(tokac)
