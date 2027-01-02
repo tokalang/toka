@@ -97,6 +97,20 @@ class Contract022(unittest.TestCase):
         from test_0_22_candidate import fixture_digest
         self.assertEqual(fixture_digest(), manifest["fixtures_digest_022"])
 
+    def test_installed_notes_match_the_patch_version(self):
+        from test_0_22_candidate import check_documents
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            docs = sdk / "docs"
+            docs.mkdir()
+            for name in ("compatibility_0.22.md", "semantic_evidence_v2.md", "release_notes_v0.22.0.md"):
+                (docs / name).write_text(name)
+            check_documents(sdk, TAG)
+            with self.assertRaisesRegex(RuntimeError, r"release_notes_v0\.22\.1\.md"):
+                check_documents(sdk, "v0.22.1")
+            (docs / "release_notes_v0.22.0.md").rename(docs / "release_notes_v0.22.1.md")
+            check_documents(sdk, "v0.22.1")
+
     def test_gate_requires_exact_installed_proof(self):
         target = policy.CORE[0]
         data = proof(target)

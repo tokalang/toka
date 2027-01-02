@@ -1,6 +1,4 @@
-# Toka 0.22.0 candidate notes
-
-This document describes a candidate. Publication and platform qualification are pending.
+# Toka 0.22.0 release notes
 
 ## Synchronous borrowed dispatch
 
@@ -22,13 +20,16 @@ Rebuild providers and consumers together. The compiler interface is
 `0.22.0-1` and the language epoch is `0.22`. The encapsulation epoch stays
 `0.19`, the interface format stays 7 and executable bodies retain
 `checked-local-v2`. A default instantiated in a consumer requires its
-checked dependencies. See [migration details](compatibility_0.22.md).
+checked dependencies.
 
-The [SDK example](../examples/dyn_dispatch/README.md) runs with a source
-provider or just its interface and object. Use
-`toka evidence --version 2 --json main.tk` to inspect the binding, receiver,
-slots and transfers. The default v1 output is unchanged.
-See [evidence v2](semantic_evidence_v2.md).
+The following paths are relative to the repository or extracted SDK root.
+
+* `docs/compatibility_0.22.md` explains migration and default body replay.
+* `examples/dyn_dispatch/README.md` shows how to run the example with source
+  or with just the provider interface and object.
+* `docs/semantic_evidence_v2.md` describes the binding, receiver, slots and
+  transfers reported by `toka evidence --version 2 --json main.tk` in the
+  example directory. The default v1 output is unchanged.
 
 ## Qualification targets
 

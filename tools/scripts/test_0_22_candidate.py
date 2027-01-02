@@ -82,6 +82,11 @@ def check_evidence(data):
     return erasures[0]["targets"]
 
 
+def check_documents(sdk, version):
+    for doc in ("compatibility_0.22.md", "semantic_evidence_v2.md", f"release_notes_{version}.md"):
+        file_hash(sdk / "docs" / doc)
+
+
 def exercise(args, work):
     sdk = args.sdk.resolve()
     descriptor = json.loads((sdk / "sdk.json").read_text())
@@ -104,8 +109,7 @@ def exercise(args, work):
     example = sdk / "examples/dyn_dispatch"
     inputs = {n: file_hash(example / n) for n in ("main.tk", "provider.tk")}
     require(inputs == manifest["examples_022"], "wrong installed example")
-    for doc in ("compatibility_0.22.md", "semantic_evidence_v2.md", "release_notes_v0.22.0.md"):
-        file_hash(sdk / "docs" / doc)
+    check_documents(sdk, args.version)
     for schema in ("semantic-evidence", "semantic-evidence-view"):
         path = sdk / "schemas" / f"toka.{schema}.v2.schema.json"
         require(json.loads(path.read_text())["properties"]["version"] == {"const": 2}, str(path))
