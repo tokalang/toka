@@ -4661,6 +4661,7 @@ def candidate_022_receipt_errors(receipt, revision, label, target):
     rows = receipt.get('receipts')
     if not isinstance(rows, list) or len(rows) != len(commands):
         return errors + ['incomplete 0.22 command list']
+    providers = {}
     outputs = {}
     for row, (name, folder, argv, diagnostic) in zip(rows, commands):
         if not isinstance(row, dict):
@@ -4697,6 +4698,15 @@ def candidate_022_receipt_errors(receipt, revision, label, target):
         if name.endswith(('-provider', '-link', '-object', '-ir')) and not diagnostic:
             if not hashed(row.get('output_sha256')):
                 errors.append('missing artifact: ' + name)
+        if folder.endswith('/hidden'):
+            if name.endswith('-provider'):
+                providers[folder] = row
+            else:
+                provider = providers.get(folder, {})
+                if (row.get('source_hidden') is not True or not hashed(provider.get('interface_sha256'))
+                        or row.get('interface_sha256') != provider.get('interface_sha256')
+                        or row.get('provider_sha256') != provider.get('output_sha256')):
+                    errors.append('0.22 source-hidden inputs differ: ' + name)
         if name.endswith('-run') and row.get('input_sha256') != outputs.get(name[:-3] + 'link'):
             errors.append('executed bytes differ from linked program: ' + name)
         outputs[name] = row.get('output_sha256')
@@ -4739,14 +4749,6 @@ def candidate_022_receipt_errors(receipt, revision, label, target):
     if (by_name.get('format-1', {}).get('stdout_sha256') != by_name.get('format-2', {}).get('stdout_sha256')
             or by_name.get('format-1', {}).get('stdout_sha256') == hashlib.sha256(b'').hexdigest()):
         errors.append('0.22 formatter output changed or empty')
-    for level in ('O0', 'O2'):
-        provider = by_name.get(level + '-hidden-provider', {})
-        for step in ('check', 'ir', 'object', 'link'):
-            consumer = by_name.get(level + '-hidden-' + step, {})
-            if (consumer.get('source_hidden') is not True or not hashed(provider.get('interface_sha256'))
-                    or provider.get('interface_sha256') != consumer.get('interface_sha256')
-                    or provider.get('output_sha256') != consumer.get('provider_sha256')):
-                errors.append('0.22 source-hidden inputs differ: ' + level + ' ' + step)
     return errors
 
 

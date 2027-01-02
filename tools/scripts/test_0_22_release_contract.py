@@ -56,11 +56,12 @@ def proof(target):
         row = dict(name=name, cwd=str(Path(work) / folder), argv=argv, exit_code=int(bool(diagnostic)),
                    diagnostic=diagnostic, artifacts_absent=bool(diagnostic), stdout=stdout,
                    stdout_sha256=digest(stdout), stderr_sha256=digest(stderr), diagnostic_text=stderr or stdout)
-        if folder.endswith("hidden"):
-            row.update(interface_sha256=digest("interface"), source_hidden=True,
-                       provider_sha256=digest("object"))
+        if folder.endswith("/hidden"):
+            row["interface_sha256"] = digest(folder + "/provider.tki")
+            if not name.endswith("-provider"):
+                row.update(source_hidden=True, provider_sha256=digest(folder + "/provider.o"))
         if "-o" in argv and not diagnostic:
-            row["output_sha256"] = digest("object" if name.endswith("-provider") else "output")
+            row["output_sha256"] = digest(folder + "/provider.o" if name.endswith("-provider") else "output")
         if name.endswith("-run"):
             row["input_sha256"] = digest("output")
         rows.append(row)
@@ -135,6 +136,22 @@ class Contract022(unittest.TestCase):
             mutate(bad)
             stage["counts"]["candidate_022"] = bad
             self.assertTrue(qualification.report_errors(gate, cases.SHA, TAG), name)
+
+    def test_hidden_inputs_follow_the_command_directory(self):
+        target = policy.CORE[0]
+        data = proof(target)
+        self.assertEqual(policy.candidate_022_receipt_errors(data, cases.SHA, TAG, target), [])
+        for row in data["receipts"]:
+            if not row.get("source_hidden"):
+                continue
+            for key in ("source_hidden", "interface_sha256", "provider_sha256"):
+                original = row.pop(key)
+                with self.subTest(command=row["name"], missing=key):
+                    self.assertTrue(policy.candidate_022_receipt_errors(data, cases.SHA, TAG, target))
+                row[key] = False if key == "source_hidden" else digest("other provider")
+                with self.subTest(command=row["name"], changed=key):
+                    self.assertTrue(policy.candidate_022_receipt_errors(data, cases.SHA, TAG, target))
+                row[key] = original
 
     def test_summary_and_replay_are_both_required(self):
         old = cases.TAG

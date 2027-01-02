@@ -160,8 +160,12 @@ def main():
             if mode == "hidden" and name != "multi":
                 require(not layouts["provider"] and layouts["main"], "table emitted in wrong module")
         binary = work / ("run.exe" if os.name == "nt" else "run")
+        linked_interfaces = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                             for p in work.glob("*.tki")}
         compile_in(work, "main.tk", *objects, "-o", str(binary))
         subprocess.run([binary], cwd=work, env=env, check=True, timeout=30)
+        artifacts = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in work.iterdir()
+                     if p.suffix in (".tk", ".tki", ".ll", ".o") or p == binary}
         if name == "default" and mode == "hidden" and opt == "-O0":
             # A consumer-only instantiation cannot use stale method material.
             interface = work / "provider.tki"
@@ -172,8 +176,8 @@ def main():
                                       cwd=work, env=env, capture_output=True, timeout=90)
             require(rejected.returncode == 1 and b"E0901" in rejected.stderr and
                     not (work / "bad.o").exists(), "accepted a stale generic method body")
-        artifacts = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in work.iterdir()
-                     if p.suffix in (".tk", ".tki", ".ll", ".o") or p == binary}
+        require(all(artifacts.get(file) == digest for file, digest in linked_interfaces.items()),
+                "receipt does not match the interfaces used for linking")
         checks.append(dict(name=name, mode=mode, optimization=opt, exit=0,
                            tables=layouts, artifacts=artifacts))
         print("PASS", name, mode, opt, flush=True)
